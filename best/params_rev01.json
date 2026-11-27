@@ -1,0 +1,40 @@
+{
+  "enable_motion_stretch": true,
+  "enable_floaters": true,
+  "enable_breathing": true,
+
+  "sky_stroke_alpha": 0.62,
+  "sky_stroke_scale": 1.05,
+  "cloud_stroke_alpha": 0.92,
+  "cloud_scale": 1.05,
+  "ground_underpaint_alpha": 0.84,
+
+  "grass_width_scale": 1.25,
+  "grass_length_scale": 1.15,
+  "grass_alpha": 0.94,
+  "grass_min_w_frac": 0.006,
+  "grass_max_w_frac": 0.042,
+  "hollow_contrast": 1.0,
+  "wave_bright_strength": 0.72,
+  "cloud_shadow_strength": 0.85,
+
+  "motion_thresh_low": 0.004,
+  "motion_thresh_high": 0.080,
+  "motion_tail_gain": 1.45,
+  "motion_max_tail_w_frac": 0.10,
+  "motion_wind_max_deflect_deg": 30.0,
+  "motion_temp_max_delta": 0.15,
+  "motion_drag_blend_speed": 0.022,
+  "motion_sky_stretch_gain": 1.10,
+  "motion_speed_abs_start": 0.024,
+  "motion_speed_abs_full": 0.095,
+  "motion_speed_abs_max": 0.78,
+
+  "breath_pos_frac": 0.0014,
+  "breath_angle_deg": 1.8,
+
+  "paper_strength": 0.032,
+  "film_grain_strength": 0.012,
+  "shadow_lift_blue": 0.035,
+  "highlight_cap": 0.96
+}

@@ -1,0 +1,816 @@
+"""Shared analytical world geometry, terrain, hollows, wind, cloud shadows, and camera trajectories.
+Used identically by both Blender Stage (mesh/cache/greymodel) and Painter Stage (stroke projection).
+Units: 1 unit = 1 meter. +X = East (wind direction), +Y = North, +Z = Up.
+Origin (0, 0, 0) = center of East grass hollow.
+"""
+import math
+import numpy as np
+
+# Timing constants (Section 8.1)
+BPM = 130.0
+BEAT_SEC = 60.0 / BPM             # 0.46153846 s
+FPS = 12.0
+FRAMES_PER_BEAT = BEAT_SEC * FPS  # 5.53846154
+
+# Exact shot frame ranges [start, end) matching Section 8.1 table
+SHOT_RANGES = {
+    "F1": (0, 44),
+    "F2": (44, 66),
+    "F3": (66, 89),
+    "F4": (89, 177),
+    "F5": (177, 266),
+    "F6": (266, 354),
+}
+TOTAL_FRAMES = 354
+
+# Item 9: 24fps output timeline (content still steps on twos = 12fps inside every segment,
+# while every cut snaps to the exact 24fps frame with error <= 0.52 frame at 130 BPM!)
+FPS_OUT = 24.0
+TOTAL_FRAMES_24 = 709  # 709/24 = 29.542s vs 64*60/130 = 29.538s (+3ms!)
+# Each entry: (seg_name, start_24, end_24, start_12, end_12)
+SEGMENTS_24FPS = [
+    ("F1",    0,  89,   0,  44),   # 0.000s - 3.708s (exact 3.692s, +0.38f)
+    ("F2",   89, 133,  44,  66),   # 3.708s - 5.542s (exact 5.538s, +0.08f)
+    ("F3a", 133, 155,  66,  77),   # 5.542s - 6.458s (exact 6.462s, -0.08f)
+    ("F3b", 155, 177,  77,  89),   # 6.458s - 7.375s (exact 7.385s, -0.23f; Item 15.1 2-beat merged shot!)
+    ("F4",  177, 355,  89, 177),   # 7.375s - 14.792s (exact 14.769s, +0.52f)
+    ("F5a", 355, 515, 177, 257),   # 14.792s - 21.458s (exact 21.462s, -0.08f)
+    ("F5b", 515, 521, 257, 260),   # 21.458s - 21.708s (half-beat petal macro: 6f @ 24fps)
+    ("F5c", 521, 526, 260, 263),   # 21.708s - 21.917s (half-beat grey insert: 5f @ 24fps)
+    ("F5d", 526, 532, 263, 266),   # 21.917s - 22.167s (half-beat sky tail: 6f @ 24fps)
+    ("F6a", 532, 648, 266, 324),   # 22.167s - 27.000s (EXACT 27.000s, 0.000ms error!)
+    ("F6b", 648, 654, 324, 327),   # 27.000s - 27.250s (half-beat ink macro: 6f @ 24fps)
+    ("F6c", 654, 659, 327, 330),   # 27.250s - 27.458s (half-beat tip macro: 5f @ 24fps)
+    ("F6d", 659, 665, 330, 333),   # 27.458s - 27.708s (half-beat grey insert: 6f @ 24fps)
+    ("F6e", 665, 709, 333, 354),   # 27.708s - 29.542s (4-beat 60 deg freeze: 44f @ 24fps)
+]
+
+
+def get_24fps_frame_map():
+    """D2 (chorus1_urgent_rev02_001.md): Return list of length TOTAL_FRAMES_24 mapping each 24fps
+    frame -> exact 12fps drawing index.
+    STRICTLY holds EVERY interior drawing for exactly 2 frames (1拍2); ONLY cut-boundary frames
+    (first/last drawing of a segment) may hold 2 +/- 1 (1f or 3f) to hit exact 24fps cut timestamps!
+    ZERO 4-frame holds and ZERO mid-shot 1-frame stutters anywhere!
+    """
+    out = []
+    for _, s24, e24, s12, e12 in SEGMENTS_24FPS:
+        n24 = e24 - s24
+        n12 = max(1, e12 - s12)
+        holds = [2] * n12
+        diff = n24 - 2 * n12
+        # Distribute any +/-1 or +/-2 cut-point adjustment STRICTLY onto boundary drawings (last, then first)
+        if diff > 0:
+            holds[-1] += 1
+            diff -= 1
+            if diff > 0:
+                holds[0] += 1
+                diff -= 1
+            i = n12 - 2
+            while diff > 0 and i >= 0:
+                holds[i] += 1
+                diff -= 1
+                i -= 1
+        elif diff < 0:
+            holds[-1] = max(1, holds[-1] - 1)
+            diff += 1
+            if diff < 0:
+                holds[0] = max(1, holds[0] - 1)
+                diff += 1
+            i = n12 - 2
+            while diff < 0 and i >= 0:
+                if holds[i] > 1:
+                    holds[i] -= 1
+                    diff += 1
+                i -= 1
+        seg_out = []
+        for idx, h in enumerate(holds):
+            seg_out.extend([s12 + idx] * h)
+        assert len(seg_out) == n24, f"Segment length mismatch {len(seg_out)} != {n24}"
+        out.extend(seg_out)
+    return out
+
+# Exact anchor frame indices (global frame index)
+ANCHOR_FRAMES = {
+    1: 40,   # F1 beat ~7.22 (static hold 7-7.5)
+    2: 22,   # F1 beat ~4.0 (peak speed horizontal skim)
+    3: 69,   # F3 beat ~0.54 (sudden stop + floating petal + Amy collarbone)
+    4: 110,  # D3: F4 beat ~3.8 (mid-ascent overhead showing BOTH hollows — Amy in East, West empty!)
+    5: 230,  # F5 beat ~9.57 (upward night sky + dense backlit grass + bright rising ink drops & petals)
+    6: 338,  # F6 beat ~13.0 (60 deg freeze with preserved short broad tails & bottom grass fringe)
+}
+
+# Shared Cloud Shadow definitions (Section 4.7, Sky 1 only):
+# Separate organic multi-lobe cloud shadows drifting West -> East (+X) at CLOUD_DRIFT_MPS.
+# Each cloud shadow is a list of overlapping puffy lobes (x0_at_t0, y0, rx, ry) so shapes read
+# unmistakably as separate clouds (NEVER a long diagonal band!).
+CLOUD_DRIFT_MPS = 2.2
+CLOUD_SHADOW_CLUSTERS = [
+    # Cloud 1: Drifts across the hollows at F4 Anchor 4 (t=9.17s -> +20.2m East -> x ≈ -2.0m)
+    [(-22.5,  1.8, 5.4, 3.4), (-18.8,  2.6, 3.6, 2.7), (-25.8,  0.4, 4.1, 2.4), (-21.0, 3.8, 3.0, 2.3)],
+    # Cloud 2: Separate fluffy cloud on NW mid-slope (visible in Anchor 1 & North/Aerial)
+    [(-16.0, 44.0, 16.5, 9.5), (-3.5, 47.0, 11.5, 7.8), (-26.5, 40.5, 11.0, 6.8), (-11.0, 51.0, 9.5, 6.5)],
+    # Cloud 3: Separate fluffy cloud on NE meadow between hollows and lone tree
+    [( 58.0, 74.0, 24.0, 13.5), ( 76.0, 79.0, 16.0, 10.5), ( 42.0, 70.0, 15.0, 9.5), ( 63.0, 84.0, 13.5, 9.0)],
+    # Cloud 4: Separate cloud on South-Southwest rolling slope (visible in South 0.3m & Aerial)
+    [(-42.0,-68.0, 26.0, 14.5), (-22.0,-63.0, 17.5, 11.0), (-59.0,-72.0, 16.5, 10.0), (-36.0,-58.0, 14.0, 9.5)],
+    # Cloud 5: Separate cloud on Southeast meadow
+    [( 72.0,-52.0, 26.0, 15.0), ( 92.0,-47.0, 17.5, 11.5), ( 54.0,-56.0, 16.0, 10.5), ( 78.0,-41.0, 14.0, 9.5)],
+    # Cloud 6: Separate cloud on far West-Northwest meadow
+    [(-95.0, 28.0, 30.0, 16.0), (-73.0, 34.0, 20.0, 12.5), (-114., 22.0, 19.0, 11.5)],
+    # Cloud 7: Separate cloud on far South mid-meadow
+    [( 18.0,-165., 40.0, 21.0), ( 48.0,-157., 27.0, 16.5), (-10.0,-170., 25.0, 15.5), ( 26.0,-149., 22.0, 14.0)],
+]
+
+
+def smoothstep(edge0, edge1, x):
+    t = np.clip((x - edge0) / (edge1 - edge0 + 1e-12), 0.0, 1.0)
+    return t * t * (3.0 - 2.0 * t)
+
+
+def ease_in_out(t):
+    t = np.clip(t, 0.0, 1.0)
+    return t * t * (3.0 - 2.0 * t)
+
+
+def hollow_profile(x, y):
+    """Returns (depth_m, hollow_mask, out_dx, out_dy) for the two empty grass hollows (Section 4.3).
+    Purely shallow downward depressions (~10cm deep, 1.8m N-S, 0.6m E-W) with ZERO raised terrain rim!
+    East hollow at (0, 0), West hollow at (-0.9, 0).
+    """
+    x = np.asarray(x, dtype=np.float64)
+    y = np.asarray(y, dtype=np.float64)
+    centers = [(0.0, 0.0), (-0.9, 0.0)]
+    total_depth = np.zeros_like(x)
+    total_mask = np.zeros_like(x)
+    out_x = np.zeros_like(x)
+    out_y = np.zeros_like(y)
+
+    for cx, cy in centers:
+        dx = x - cx
+        dy = y - cy
+        yn = dy / 0.90
+        width_mod = 1.0 + 0.12 * np.exp(-((yn - 0.22) / 0.48) ** 2) - 0.14 * np.exp(-((yn + 0.65) / 0.38) ** 2)
+        rx = 0.31 * width_mod
+        ry = 0.91
+        r = np.sqrt((dx / rx) ** 2 + (dy / ry) ** 2 + 1e-12)
+        # Smooth, monotonically decreasing shallow depression — strictly NO raised lip!
+        m = np.clip(1.0 - smoothstep(0.25, 1.05, r), 0.0, 1.0)
+        total_depth += 0.10 * m
+        better = m > total_mask
+        inv_l = 1.0 / np.sqrt(dx * dx + dy * dy + 0.02)
+        out_x = np.where(better, dx * inv_l, out_x)
+        out_y = np.where(better, dy * inv_l, out_y)
+        total_mask = np.maximum(total_mask, m)
+
+    return total_depth, total_mask, out_x, out_y
+
+
+# Reference wave offset at (0, 0) so terrain_height(0, 0) ≈ -0.10 (hollow bottom) and surrounding ground ≈ 0
+def _raw_hills(x, y):
+    """Single C-infinity continuous rolling Swedish meadow everywhere — ZERO radial ring seams!"""
+    return (
+        2.35 * np.sin(x * 0.011 + 0.55) * np.cos(y * 0.009 - 0.40)
+        + 1.45 * np.sin(x * 0.019 - y * 0.015 + 1.25)
+        + 0.42 * np.cos(x * 0.042 + y * 0.036 - 0.75)
+    )
+
+
+_HILLS_AT_ORIGIN = float(_raw_hills(0.0, 0.0))
+
+
+def terrain_height(x, y):
+    """Analytical world terrain height Z(x, y) in meters (Section 4.2 & 4.4)."""
+    x = np.asarray(x, dtype=np.float64)
+    y = np.asarray(y, dtype=np.float64)
+    r = np.sqrt(x * x + y * y)
+
+    # 1. Main gentle long slope: crest at Y = +25 m, descending smoothly South at ~5.5-6 deg near origin.
+    y_rel = y - 25.0
+    slope_z = 6.4 * np.exp(-((y_rel / 54.0) ** 2)) - 6.4 * math.exp(-((25.0 / 54.0) ** 2))
+
+    # 2. Seamless continuous rolling hills everywhere (NO radial smoothstep rings!)
+    far_damp = np.exp(-((r / 1500.0) ** 2))
+    hills_z = (_raw_hills(x, y) - _HILLS_AT_ORIGIN) * far_damp
+
+    # 3. Gentle NE hilltop at (210, 210) so the 14.5m Lone Tree (full trunk + canopy!) crowns skyline from 0.3m!
+    d_tree = np.sqrt((x - 210.0) ** 2 + (y - 210.0) ** 2)
+    tree_knoll = 27.5 * np.exp(-((d_tree / 135.0) ** 2))
+
+    # 4. Far Southern Ridge at Y ≈ -1200 m, +25m higher than surroundings (Section 4.4)
+    ridge_y = -1200.0 + 90.0 * np.sin(x * 0.0013 + 0.4)
+    ridge_env = np.exp(-(((y - ridge_y) / 310.0) ** 2)) * np.exp(-((x / 2000.0) ** 2))
+    ridge_crest = 1.0 + 0.15 * np.sin(x * 0.0028) + 0.08 * np.cos(x * 0.0052 + 0.7)
+    far_ridge_z = 29.0 * ridge_env * ridge_crest
+
+    # 5. Soft distant NW/N rise (~850m away) for natural skyline balance in Anchor 1
+    nw_d2 = ((x + 280.0) / 680.0) ** 2 + ((y - 780.0) / 280.0) ** 2
+    nw_ridge_z = 14.5 * np.exp(-nw_d2)
+
+    # 6. Far Western low coastal basin (West only!) so a razor-thin sea band peeks at the western horizon
+    west_env = smoothstep(-320.0, -1050.0, x) * np.exp(-((y / 1150.0) ** 2))
+    west_dip = -15.5 * west_env
+
+    # 7. Ultra-gentle Earth-like outer drop ONLY past r > 2200m so horizon looks completely FLAT & STRAIGHT
+    # at 24mm from 0.3m, 1.5m, and 60m, while hiding the outer r=4600m mesh edge safely below horizon!
+    r_curv = np.maximum(r - 2200.0, 0.0)
+    curvature_drop = -0.0000048 * (r_curv ** 2)  # at r=4600m -> only -27.6m drop (flat horizon!)
+
+    # 8. Two shallow human-shaped empty hollows (purely depressed, zero raised rim!)
+    h_depth, _, _, _ = hollow_profile(x, y)
+
+    return slope_z + hills_z + tree_knoll + far_ridge_z + nw_ridge_z + west_dip + curvature_drop - h_depth
+
+
+def terrain_normal(x, y, eps=0.25):
+    """Finite-difference unit surface normal (nx, ny, nz)."""
+    x = np.asarray(x, dtype=np.float64)
+    y = np.asarray(y, dtype=np.float64)
+    dzdx = (terrain_height(x + eps, y) - terrain_height(x - eps, y)) / (2.0 * eps)
+    dzdy = (terrain_height(x, y + eps) - terrain_height(x, y - eps)) / (2.0 * eps)
+    nx = -dzdx
+    ny = -dzdy
+    nz = np.ones_like(nx)
+    inv = 1.0 / np.sqrt(nx * nx + ny * ny + nz * nz)
+    return nx * inv, ny * inv, nz * inv
+
+
+def get_cloud_shadow_lobes_at_frame(frame_idx: int):
+    """Return flattened list of (cx, cy, rx, ry) for all active cloud shadow lobes at frame_idx."""
+    t = frame_idx / FPS
+    drift = t * CLOUD_DRIFT_MPS
+    lobes = []
+    for cluster in CLOUD_SHADOW_CLUSTERS:
+        for x0, y0, rx, ry in cluster:
+            lobes.append((x0 + drift, y0, rx, ry))
+    return lobes
+
+
+def cloud_shadow_at(x, y, frame_idx, sky_id=1):
+    """Section 4.7: Separate organic cloud shadows drifting West->East (+X) in Sky 1 only.
+    Returns float in [0, 1] with soft-yet-clear border (smoothstep 0.76..1.04) so cloud silhouettes
+    are crisp and recognizable (NEVER blurry grey smudges or continuous diagonal bands!).
+    Identical math is used inside Blender's Cycles terrain shader!
+    """
+    x = np.asarray(x, dtype=np.float64)
+    y = np.asarray(y, dtype=np.float64)
+    if sky_id != 1:
+        return np.zeros_like(x)
+
+    sh = np.zeros_like(x)
+    for cx, cy, rx, ry in get_cloud_shadow_lobes_at_frame(frame_idx):
+        d = np.sqrt(((x - cx) / rx) ** 2 + ((y - cy) / ry) ** 2)
+        val = 1.0 - smoothstep(0.76, 1.04, d)
+        sh = np.maximum(sh, val)
+    return sh
+
+
+# Section 7.8.1: 6 irregular curved N-S gust bands (non-random deterministic wind force map!)
+# Each tuple: (x0_at_t0, speed_mps, width_m, amp, curve_freq1, curve_amp1, phase1, curve_amp2, phase2)
+# Widths 6-15m, uneven spacing 15-40m, speeds 6.2-9.6 m/s (varied so bands occasionally merge!)
+GUST_BANDS = [
+    (-55.0, 7.6,  8.5, 1.00, 0.042, 6.2, 0.4, 2.6, 1.3),
+    (-28.0, 8.9, 11.5, 0.92, 0.036, 7.8, 1.9, 3.1, 2.7),
+    ( -4.0, 6.8,  7.2, 1.05, 0.051, 5.4, 3.2, 2.2, 0.5),
+    ( 26.0, 8.3, 13.5, 0.88, 0.031, 9.0, 4.6, 3.4, 3.9),
+    ( 58.0, 6.4,  9.5, 0.96, 0.046, 6.8, 5.5, 2.5, 1.8),
+    ( 96.0, 9.4, 14.5, 0.85, 0.028, 10.5, 0.9, 3.8, 4.4),
+]
+GUST_PERIOD_M = 178.0  # Periodic wrap domain across the meadow so bands keep rolling forever
+
+
+def grass_wave_at(x, y, frame_idx, wind_state, lag_sec=None, stiff=None):
+    """Section 4.9 & 7.8: Deterministic non-random 12 fps wind force map & 4 wind states.
+    Returns (bend_east, bend_north, bright_boost, upright_scale, dark_rebound)
+    Wait: preserves 4-tuple return when called with 4 args or returns 5-tuple?
+    Keep backward-compatible 4-tuple OR signed wave_tone in slot 3!
+    To stay 100% clean & expressive: returns (bend_east, bend_north, wave_tone, upright_scale)
+    where wave_tone in [-1, +1]:
+      > 0 = pressed-down front BRIGHT band (+1 color tier)
+      < 0 = rebounding trailing DARK band (-1 color tier)
+      0   = neutral base wind!
+    """
+    x = np.asarray(x, dtype=np.float64)
+    y = np.asarray(y, dtype=np.float64)
+    # 12 fps stepped time (Section 7.8.4: never sub-frame smoothed)
+    t_base = float(frame_idx) / FPS
+    t = t_base - lag_sec if lag_sec is not None else t_base
+    st_mul = stiff if stiff is not None else 1.0
+
+    if wind_state == "gale":
+        # Base wind: pushes ALL grass East (+X) ~27 deg (bend_e ≈ 0.48, NEVER West!)
+        gust_press = np.zeros_like(x)
+        rebound_wake = np.zeros_like(x)
+        cross_n = np.zeros_like(x)
+
+        for x0, spd, width, amp, cf1, ca1, ph1, ca2, ph2 in GUST_BANDS:
+            # Curved organic wind-wrinkled cloth boundary (NEVER straight parallel stripes!)
+            x_curve = ca1 * np.sin(y * cf1 + ph1) + ca2 * np.cos(y * (cf1 * 2.15) + ph2)
+            # Distance ahead (+) or behind (-) the gust center, wrapped smoothly across GUST_PERIOD_M
+            raw_d = (x - (x0 + spd * t + x_curve))
+            d = ((raw_d + 0.5 * GUST_PERIOD_M) % GUST_PERIOD_M) - 0.5 * GUST_PERIOD_M
+            s = d / width  # s > 0: leading/approaching front; s < 0: trailing wake!
+
+            # Asymmetric temporal envelope (Section 7.8.2):
+            # Fast push-down on arrival (2-3 frames, steep front s in [-0.15..+0.55]),
+            # Slow elastic rebound after passing (4-6 frames, long wake s in [-1.45..-0.10])!
+            front_peak = np.where(
+                s >= 0.0,
+                np.exp(-((s / 0.42) ** 2)),       # rapid arrival front
+                np.exp(-((s / 0.85) ** 2)),       # slower drop-off
+            )
+            # Trailing rebound zone (just behind crest, grass springing back -> exposes dark underside!)
+            wake_dark = np.exp(-(((s + 0.78) / 0.58) ** 2))
+            # Slight elastic rebound dip behind gust (stays positive overall -> NEVER leans West!)
+            gust_press = np.maximum(gust_press, amp * front_peak)
+            rebound_wake = np.maximum(rebound_wake, amp * wake_dark * (1.0 - 0.55 * front_peak))
+            # Subtle N-S curve tangent deflection along the curved gust edge
+            slope_y = ca1 * cf1 * np.cos(y * cf1 + ph1) - ca2 * (cf1 * 2.15) * np.sin(y * (cf1 * 2.15) + ph2)
+            cross_n += 0.055 * amp * front_peak * np.clip(slope_y, -0.8, 0.8)
+
+        # Total eastward lean: base (~27 deg) + extra gust press (up to +35 deg) - gentle elastic rebound!
+        # Clamped >= 0.24 so NO grass blade EVER leans West in gale!
+        bend_e = np.clip((0.46 + 0.44 * gust_press - 0.11 * rebound_wake) * st_mul, 0.24, 1.05)
+        bend_n = cross_n * st_mul
+        # Paired Bright-Front (+1 tier) / Dark-Back (-1 tier) grass wave tone in [-1, +1]!
+        wave_tone = np.clip(gust_press * 1.08 - rebound_wake * 0.88, -1.0, 1.0)
+        return bend_e, bend_n, wave_tone, np.ones_like(x)
+
+    elif wind_state == "sudden_stop":
+        # Section 7.8.4: Zero wind in 1 frame -> 3-frame overshoot / return / dead stop!
+        local_f = frame_idx - SHOT_RANGES["F3"][0]
+        if local_f <= 0:
+            # Frame 0: rebounds slightly past upright (-6 deg West overshoot)
+            bend_e = np.full_like(x, -0.10) * st_mul
+            up = np.full_like(x, 1.04)
+        elif local_f == 1:
+            # Frame 1: returns cleanly to upright
+            bend_e = np.full_like(x, 0.025) * st_mul
+            up = np.full_like(x, 1.00)
+        else:
+            # Frame 2+: completely still! (Tiny 2-frame shiver only on F3 Beat 3-3.5 East clump)
+            bend_e = np.full_like(x, 0.015)
+            up = np.full_like(x, 1.00)
+            if local_f in (17, 18, 20, 21):
+                trem = 0.045 if (local_f % 2 == 0) else -0.032
+                near_e = np.exp(-((x * x + y * y) / 2.2))
+                bend_e = bend_e + trem * near_e * np.sin(x * 3.1 + y * 2.7)
+        return bend_e, np.zeros_like(x), np.zeros_like(x), up
+
+    elif wind_state == "aftermath":
+        # Section 7.8.4: Weak base wind (~4 deg East) + expanding concentric circular rings (~1 m/s)
+        # radiating outward from the two hollows, weakening with distance!
+        local_t = max(0.0, float(frame_idx - SHOT_RANGES["F4"][0]) / FPS)
+        t_eff = local_t - (lag_sec * 0.6 if lag_sec is not None else 0.0)
+        d_east = np.sqrt(x * x + y * y)
+        d_west = np.sqrt((x + 0.9) ** 2 + y * y)
+        d_min = np.minimum(d_east, d_west)
+        ang = np.arctan2(y, x + 0.45)
+        # Organic slightly irregular ripple wave expanding at ~1.05 m/s (wavelength ~3.2m)
+        wobble = 0.22 * np.sin(ang * 2.0 + 0.5) + 0.12 * np.cos(ang * 3.0 - 0.8)
+        phase = (d_min + wobble - 1.05 * t_eff) * (2.0 * math.pi / 3.2)
+        crest = np.sin(phase)
+        # Distance attenuation: fades smoothly beyond ~12m, gentle near hollows
+        env = smoothstep(0.55, 1.15, d_min) * np.exp(-np.maximum(d_min - 1.5, 0.0) / 9.5)
+        # Weak 3-5 deg East base tilt (0.07) + gentle 5-10 deg radial outward ripple press (0.12)
+        inv_r = 1.0 / (d_min + 0.35)
+        press = np.maximum(0.0, crest) * env
+        bend_e = 0.075 + 0.12 * press * ((x + 0.45) * inv_r + 0.25)
+        bend_n = 0.12 * press * (y * inv_r)
+        # Subtle paired bright-front / dark-back concentric wave tone!
+        wave_tone = np.clip(crest * env * 0.95, -0.85, 0.95)
+        return bend_e, bend_n, wave_tone, np.ones_like(x)
+
+    else:  # "calm" (F5, F6): zero wind, breathing only!
+        return np.zeros_like(x), np.zeros_like(x), np.zeros_like(x), np.ones_like(x)
+
+
+def get_shot_info(frame_idx: int) -> dict:
+    """Return shot name, local beat, wind state, sky config, abstraction knob, special insert type."""
+    for name, (s, e) in SHOT_RANGES.items():
+        if s <= frame_idx < e:
+            shot = name
+            local_f = frame_idx - s
+            local_beat = local_f / FRAMES_PER_BEAT
+            break
+    else:
+        shot = "F6"
+        local_f = frame_idx - SHOT_RANGES["F6"][0]
+        local_beat = local_f / FRAMES_PER_BEAT
+
+    info = {
+        "frame": frame_idx,
+        "shot": shot,
+        "local_f": local_f,
+        "local_beat": local_beat,
+        "sky_a": 1,
+        "sky_b": 1,
+        "sky_blend": 0.0,
+        "wind_state": "gale",
+        "abstraction": 0.0,
+        "is_grey_placeholder": False,
+        "special_mode": None,
+        "cloud_speed": 1.0,
+        "freeze_ref_frame": None,
+    }
+
+    if shot == "F1":
+        info["sky_a"] = info["sky_b"] = 1
+        info["wind_state"] = "gale"
+        info["cloud_speed"] = 1.4
+        if local_beat >= 7.45:
+            t = np.clip((local_beat - 7.45) / 0.55, 0.0, 1.0)
+            info["abstraction"] = 0.90 * ease_in_out(t)
+
+    elif shot == "F2":
+        info["sky_a"] = info["sky_b"] = 1
+        info["wind_state"] = "gale"
+        info["cloud_speed"] = 7.5
+        if local_beat < 0.55:
+            t = np.clip(local_beat / 0.55, 0.0, 1.0)
+            info["abstraction"] = 0.88 * (1.0 - ease_in_out(t))
+
+    elif shot == "F3":
+        info["sky_a"] = info["sky_b"] = 1
+        info["wind_state"] = "sudden_stop"
+        info["cloud_speed"] = 0.05
+        if local_beat >= 1.96:
+            info["special_mode"] = "f3b_hat_hold"
+
+    elif shot == "F4":
+        info["sky_a"] = info["sky_b"] = 1
+        info["wind_state"] = "aftermath"
+        info["cloud_speed"] = 0.35
+        # Item 15.2: Beat 8-9 static eastward brushstroke dissolve between 8m overhead hold and low close-up!
+        if 8.0 <= local_beat < 9.0:
+            t_dis = np.clip(local_beat - 8.0, 0.0, 1.0)
+            info["abstraction"] = 0.88 * math.sin(math.pi * t_dis)
+            info["special_mode"] = "f4_dissolve"
+
+    elif shot == "F5":
+        info["wind_state"] = "calm"
+        info["cloud_speed"] = 11.0 if local_beat < 8.0 else 0.12
+        if local_beat < 1.625:
+            info["sky_a"] = info["sky_b"] = 1
+        elif local_beat < 2.375:
+            t = (local_beat - 1.625) / 0.75
+            info["sky_a"], info["sky_b"], info["sky_blend"] = 1, 2, ease_in_out(t)
+            info["abstraction"] = 0.82 * math.sin(math.pi * t)
+        elif local_beat < 3.625:
+            info["sky_a"] = info["sky_b"] = 2
+        elif local_beat < 4.375:
+            t = (local_beat - 3.625) / 0.75
+            info["sky_a"], info["sky_b"], info["sky_blend"] = 2, 3, ease_in_out(t)
+            info["abstraction"] = 0.82 * math.sin(math.pi * t)
+        elif local_beat < 5.625:
+            info["sky_a"] = info["sky_b"] = 3
+        elif local_beat < 6.375:
+            t = (local_beat - 5.625) / 0.75
+            info["sky_a"], info["sky_b"], info["sky_blend"] = 3, 4, ease_in_out(t)
+            info["abstraction"] = 0.82 * math.sin(math.pi * t)
+        else:
+            info["sky_a"] = info["sky_b"] = 4
+
+        if 257 <= frame_idx <= 259:
+            info["special_mode"] = "f5_petal_macro"
+        elif 260 <= frame_idx <= 262:
+            info["is_grey_placeholder"] = True
+        elif 263 <= frame_idx <= 265:
+            info["special_mode"] = "f5_sky_tail"
+            t = (frame_idx - 263) / 2.0
+            info["sky_a"], info["sky_b"], info["sky_blend"] = 4, 5, t
+
+    elif shot == "F6":
+        info["sky_a"] = info["sky_b"] = 5
+        info["wind_state"] = "calm"
+        info["cloud_speed"] = 0.08
+        if 324 <= frame_idx <= 326:
+            info["special_mode"] = "f6_ink_macro"
+        elif 327 <= frame_idx <= 329:
+            info["special_mode"] = "f6_tip_macro"
+        elif 330 <= frame_idx <= 332:
+            info["is_grey_placeholder"] = True
+        elif frame_idx >= 333:
+            info["special_mode"] = "f6_freeze"
+            info["freeze_ref_frame"] = 323
+
+    return info
+
+
+def look_at_matrix(cam_pos, target, roll_deg=0.0, up_ref=None):
+    cam_pos = np.asarray(cam_pos, dtype=np.float64)
+    target = np.asarray(target, dtype=np.float64)
+    fwd = target - cam_pos
+    fwd /= (np.linalg.norm(fwd) + 1e-12)
+    if up_ref is not None:
+        world_up = np.asarray(up_ref, dtype=np.float64)
+        world_up = world_up / (np.linalg.norm(world_up) + 1e-12)
+    else:
+        world_up = np.array([0.0, 0.0, 1.0], dtype=np.float64)
+        if abs(np.dot(fwd, world_up)) > 0.998:
+            world_up = np.array([0.0, 1.0, 0.0], dtype=np.float64)
+    right = np.cross(fwd, world_up)
+    rn = np.linalg.norm(right)
+    if rn < 1e-6:
+        fallback = np.array([1.0, 0.0, 0.0], dtype=np.float64)
+        right = np.cross(fwd, fallback)
+        rn = np.linalg.norm(right) + 1e-12
+    right /= rn
+    up = np.cross(right, fwd)
+    up /= (np.linalg.norm(up) + 1e-12)
+    if abs(roll_deg) > 1e-6:
+        a = math.radians(roll_deg)
+        ca, sa = math.cos(a), math.sin(a)
+        right, up = right * ca + up * sa, -right * sa + up * ca
+    return np.column_stack([right, up, -fwd])
+
+
+def yaw_pitch_roll_matrix(yaw_deg, pitch_deg, roll_deg=0.0):
+    y = math.radians(yaw_deg)
+    p = math.radians(pitch_deg)
+    fwd = np.array([math.cos(p) * math.cos(y), math.cos(p) * math.sin(y), math.sin(p)], dtype=np.float64)
+    if abs(pitch_deg) > 89.2:
+        up_ref = np.array([math.cos(y), math.sin(y), 0.0], dtype=np.float64)
+        right = np.cross(fwd, up_ref)
+        right /= (np.linalg.norm(right) + 1e-12)
+        up = np.cross(right, fwd)
+    else:
+        world_up = np.array([0.0, 0.0, 1.0], dtype=np.float64)
+        right = np.cross(fwd, world_up)
+        right /= (np.linalg.norm(right) + 1e-12)
+        up = np.cross(right, fwd)
+        up /= (np.linalg.norm(up) + 1e-12)
+    if abs(roll_deg) > 1e-6:
+        a = math.radians(roll_deg)
+        ca, sa = math.cos(a), math.sin(a)
+        right, up = right * ca + up * sa, -right * sa + up * ca
+    return np.column_stack([right, up, -fwd])
+
+
+def _eval_camera_pose(shot: str, lf: float, b: float, special_mode=None) -> dict:
+    """Continuous camera evaluator supporting fractional _StepTime arc substepping (Item 3).
+    Strictly zero roll outside F2 and F3 (Item 5); C1-continuous across F4 Beat 8 & Beat 12 (Item 3);
+    smooth cubic ease-out at F6a Beat 8-10.5 settling cleanly to 60.0 deg (Item 5).
+    """
+    if shot == "F1":
+        focal = 24.0
+        if b <= 2.0:
+            t = np.clip(b / 2.0, 0.0, 1.0)
+            te = t * t * (1.8 - 0.8 * t)
+            x = -55.0 + 25.0 * te
+            y = -6.0
+            z_end = float(terrain_height(-30.0, -6.0)) + 0.82
+            z = 28.0 * ((1.0 - te) ** 1.65) + z_end * (1.0 - (1.0 - te) ** 1.65)
+            if t < 0.55:
+                tp = ease_in_out(t / 0.55)
+                pitch = 36.0 * (1.0 - tp) + (-20.0) * tp
+            else:
+                tp = ease_in_out((t - 0.55) / 0.45)
+                pitch = -20.0 * (1.0 - tp) + 5.5 * tp
+            yaw = 12.0 + 50.0 * ease_in_out(t)
+            R = yaw_pitch_roll_matrix(yaw, pitch, 0.0)
+            pos = np.array([x, y, z], dtype=np.float64)
+        elif b <= 6.0:
+            t = np.clip((b - 2.0) / 4.0, 0.0, 1.0)
+            x = -30.0 + 26.0 * t
+            y = -6.0 + 0.15 * math.sin(t * math.pi)
+            z = float(terrain_height(x, y)) + 0.78 + 0.04 * math.sin(t * 2.0 * math.pi)
+            yaw = 62.0 + 16.0 * t
+            R = yaw_pitch_roll_matrix(yaw, 5.5, 0.0)
+            pos = np.array([x, y, z], dtype=np.float64)
+        else:
+            t = np.clip((b - 6.0) / 0.92, 0.0, 1.0)
+            te = 1.0 - (1.0 - t) ** 3
+            x0, y0 = -4.0, -6.0
+            x1, y1 = 2.5, -4.0
+            x = x0 + (x1 - x0) * te
+            y = y0 + (y1 - y0) * te - 0.8 * math.sin(math.pi * te) * (1.0 - te)
+            z0 = float(terrain_height(x0, y0)) + 0.78
+            z1 = float(terrain_height(x1, y1)) + 1.08
+            z = z0 + (z1 - z0) * te
+            focal = 24.0 + 2.0 * te
+            yaw = 78.0 + (126.5 - 78.0) * te
+            pitch = 5.5 + (6.2 - 5.5) * te
+            R = yaw_pitch_roll_matrix(yaw, pitch, 0.0)
+            pos = np.array([x, y, z], dtype=np.float64)
+
+    elif shot == "F2":
+        focal = 18.0
+        x, y = 0.45, -0.20
+        z = float(terrain_height(x, y)) + 0.16
+        pos = np.array([x, y, z], dtype=np.float64)
+        if b <= 3.0:
+            roll = 30.0 * (b / 3.0)
+        else:
+            t = np.clip((b - 3.0) / 1.0, 0.0, 1.0)
+            roll = 30.0 + 90.0 * (t ** 1.85)
+        R = yaw_pitch_roll_matrix(20.0, 78.0, roll)
+
+    elif shot == "F3":
+        if b < 1.96:
+            # 05-03a (2 beats, f=66..76, Anchor 3 Item 6): sudden-stop rebound + crisp hovering white petal +
+            # Amy's light collared shirt shoulder & collarbone framing lower ~28% of screen!
+            focal = 60.0
+            x, y = 0.85, -0.82
+            z = float(terrain_height(x, y)) + 0.35
+            pos = np.array([x, y, z], dtype=np.float64)
+            if lf <= 0.5:
+                roll = -34.0
+            elif lf <= 1.5:
+                roll = -9.0
+            else:
+                roll = 0.0
+            R = yaw_pitch_roll_matrix(121.0, -3.2, roll)
+        else:
+            # Item 15.1 & C4 (chorus1_urgent_rev02_001.md): 05-03b (FULL 2 beats, f=77..88)
+            # Low storyboard camera: ~0.60m height, -35 deg pitch looking onto West hollow edge
+            # so Elma's white skirt hem & woven straw hat with ribbon read unmistakably!
+            t = np.clip(b - 1.96, 0.0, 2.04)
+            g_w = float(terrain_height(-0.45, 0.0))
+            if t < 0.48:
+                u = t / 0.48
+                ue = 1.0 - (1.0 - u) ** 2.6
+                focal = 32.0
+                x = 0.45 + (-0.15 - 0.45) * ue
+                y = -0.78 + (-0.58 - (-0.78)) * ue
+                z = g_w + 0.46 + (0.60 - 0.46) * ue
+                pos = np.array([x, y, z], dtype=np.float64)
+                yaw = 118.0 + (122.0 - 118.0) * ue
+                pitch = 2.0 + (-35.0 - 2.0) * ue
+                R = yaw_pitch_roll_matrix(yaw, pitch, 0.0)
+            else:
+                # 1.5 beats DEAD-STILL hold at 0.60m height, -35 deg pitch (zero camera motion -> 100% clean!)
+                focal = 32.0
+                pos = np.array([-0.15, -0.58, g_w + 0.60], dtype=np.float64)
+                R = yaw_pitch_roll_matrix(122.0, -35.0, 0.0)
+
+    elif shot == "F4":
+        # Storyboard 018 (chorus1_revision_02_001.md Sec 3.1):
+        #   Beat 0-7  : Pure vertical rise (2.1m -> 8.0m) + gentle 20 deg rotation (90 -> 70 deg)
+        #   Beat 7-8  : FULL STOP at 8.0m height
+        #   Beat 8-9  : Camera STILL, eastward wind brushstroke dissolve switching cleanly at Beat 8.5 (cut, NOT zoom!)
+        #   Beat 9-12 : Amy subjective upward POV matching 05-05a (~(0,0.85,g+0.22), pitch=78 deg, yaw=22 deg, 24mm, STILL!)
+        #   Beat 12-16: Camera stays 100% STILL; slim pale male hand + light shirt cuff moves closer toward lens!
+        g0 = float(terrain_height(-0.45, 0.0))
+        x_cu, y_cu = 0.0, 0.85
+        z_cu = float(terrain_height(x_cu, y_cu)) + 0.22
+        R_cu = yaw_pitch_roll_matrix(22.0, 78.0, 0.0)
+
+        if b <= 7.0:
+            t = np.clip(b / 7.0, 0.0, 1.0)
+            te = ease_in_out(t)
+            focal = 28.0
+            x, y = -0.45, 0.0
+            z = g0 + 2.1 + 5.9 * te
+            pos = np.array([x, y, z], dtype=np.float64)
+            yaw = 90.0 - 20.0 * te  # gentle 20 deg rotation
+            R = yaw_pitch_roll_matrix(yaw, -89.5, 0.0)
+        elif b < 8.5:
+            # Beat 7-8 full stop at 8.0m + Beat 8.0-8.5 first half of static dissolve
+            focal = 28.0
+            pos = np.array([-0.45, 0.0, g0 + 8.0], dtype=np.float64)
+            R = yaw_pitch_roll_matrix(70.0, -89.5, 0.0)
+        else:
+            # Beat 8.5-16: Static Storyboard 018 subjective upward POV (camera 100% STILL; hand moves closer on Beat 12-16!)
+            focal = 24.0
+            pos = np.array([x_cu, y_cu, z_cu], dtype=np.float64)
+            R = R_cu
+
+    elif shot == "F5":
+        focal = 24.0
+        x, y = 0.0, 0.60
+        breath = 0.006 * math.sin(2.0 * math.pi * b / 4.0)
+        z = float(terrain_height(x, y)) + 0.25 + breath
+        pos = np.array([x, y, z], dtype=np.float64)
+        if special_mode == "f5_petal_macro":
+            focal = 65.0
+            R = yaw_pitch_roll_matrix(42.0, 68.0, 0.0)
+        elif special_mode == "f5_sky_tail":
+            focal = 28.0
+            R = yaw_pitch_roll_matrix(42.0, 74.0, 0.0)
+        else:
+            if b <= 8.0:
+                yaw, pitch = 22.0, 68.0
+            elif b <= 12.0:
+                t = ease_in_out((b - 8.0) / 4.0)
+                yaw = 22.0 + 18.0 * t
+                pitch = 68.0 + 6.0 * t
+            else:
+                yaw, pitch = 40.0, 74.0
+            R = yaw_pitch_roll_matrix(yaw, pitch, 0.0)
+
+    else:  # F6 (C1: Single C2-continuous quintic ease-in/ease-out 4 -> 60 deg arriving at Beat 10.15, ZERO Beat-8 jump!)
+        focal = 24.0
+        x, y = 0.60, 0.90
+        z = float(terrain_height(x, y)) + 0.34
+        pos = np.array([x, y, z], dtype=np.float64)
+        yaw = -90.0
+        if special_mode == "f6_ink_macro":
+            focal = 75.0
+            R = yaw_pitch_roll_matrix(-90.0, 58.0, 0.0)
+        elif special_mode == "f6_tip_macro":
+            focal = 65.0
+            pos = np.array([0.65, 0.45, float(terrain_height(0.65, 0.45)) + 0.42], dtype=np.float64)
+            R = yaw_pitch_roll_matrix(-95.0, 14.0, 0.0)
+        else:
+            eff_b = 10.35 if special_mode == "f6_freeze" else b
+            t = float(np.clip(eff_b / 10.15, 0.0, 1.0))
+            # C2-continuous quintic smootherstep: zero speed at Beat 0 & Beat 10.15, smooth peak 0.39 rad/s at Beat 5.1!
+            te = t * t * t * (10.0 - 15.0 * t + 6.0 * t * t)
+            pitch = min(60.0, 4.0 + 56.0 * te)
+            R = yaw_pitch_roll_matrix(yaw, pitch, 0.0)
+
+    return {
+        "pos": pos,
+        "R": R,
+        "focal_mm": float(focal),
+        "sensor_width_mm": 36.0,
+    }
+
+
+def get_camera_pose(frame_idx: int) -> dict:
+    info = get_shot_info(frame_idx)
+    return _eval_camera_pose(info["shot"], float(info["local_f"]), float(info["local_beat"]), info.get("special_mode"))
+
+
+def get_camera_pose_at_float(frame_f: float, shot_override: str = None, special_mode=None) -> dict:
+    """Evaluate camera at fractional 12fps frame index strictly within the given shot (Item 3 arc substepping)."""
+    if shot_override is None:
+        info = get_shot_info(int(max(0, min(TOTAL_FRAMES - 1, math.floor(frame_f)))))
+        shot = info["shot"]
+        special_mode = info.get("special_mode")
+    else:
+        shot = shot_override
+    s0, _ = SHOT_RANGES[shot]
+    lf = max(0.0, float(frame_f) - float(s0))
+    b = lf / FRAMES_PER_BEAT
+    return _eval_camera_pose(shot, lf, b, special_mode=special_mode)
+
+
+def get_turnaround_cameras():
+    cams = []
+    cx, cy = 0.85, -0.35
+    gz = float(terrain_height(cx, cy))
+    dirs = [0, 45, 90, 135, 180, 225, 270, 315]
+    idx = 1
+    for h in (0.30, 1.50):
+        for d in dirs:
+            cams.append({
+                "name": f"turn_{idx:02d}_h{int(h*100)}_az{d:03d}",
+                "idx": idx,
+                "pos": np.array([cx, cy, gz + h], dtype=np.float64),
+                "R": yaw_pitch_roll_matrix(d, 4.0, 0.0),
+                "focal_mm": 24.0,
+                "sensor_width_mm": 36.0,
+                "sky_id": 1,
+            })
+            idx += 1
+    cams.append({
+        "name": "turn_17_zenith",
+        "idx": 17,
+        "pos": np.array([cx, cy, gz + 0.50], dtype=np.float64),
+        "R": yaw_pitch_roll_matrix(0.0, 88.5, 0.0),
+        "focal_mm": 24.0,
+        "sensor_width_mm": 36.0,
+        "sky_id": 1,
+    })
+    cams.append({
+        "name": "turn_18_nadir",
+        "idx": 18,
+        "pos": np.array([-0.45, 0.0, float(terrain_height(-0.45, 0.0)) + 2.5], dtype=np.float64),
+        "R": yaw_pitch_roll_matrix(90.0, -89.5, 0.0),
+        "focal_mm": 24.0,
+        "sensor_width_mm": 36.0,
+        "sky_id": 1,
+    })
+    return cams
+
+
+def get_aerial_overview_camera():
+    """Section 10.2 & Stage 1 Check: ~60m high looking downward over hollows, separate cloud shadows, lone tree, and flat horizon."""
+    pos = np.array([-54.0, -56.0, 60.0], dtype=np.float64)
+    R = yaw_pitch_roll_matrix(45.0, -22.5, 0.0)
+    return {
+        "name": "aerial_60m",
+        "pos": pos,
+        "R": R,
+        "focal_mm": 24.0,
+        "sensor_width_mm": 36.0,
+        "sky_id": 1,
+    }
+
+
+def get_swimming_test_cameras(n_frames=12):
+    cams = []
+    pos = np.array([2.5, -4.0, float(terrain_height(2.5, -4.0)) + 1.08], dtype=np.float64)
+    for i in range(n_frames):
+        yaw = 122.0 + 10.0 * (i / max(n_frames - 1, 1))
+        cams.append({
+            "name": f"swim_{i:02d}",
+            "pos": pos,
+            "R": yaw_pitch_roll_matrix(yaw, 6.2, 0.0),
+            "focal_mm": 26.0,
+            "sensor_width_mm": 36.0,
+            "sky_id": 1,
+        })
+    return cams

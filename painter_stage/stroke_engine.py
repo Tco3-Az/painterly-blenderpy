@@ -1,0 +1,2175 @@
+"""Core Painterly Rendering Engine (Section 7):
+Barbara Meier (1996) 3D-anchored strokes + Strassmann (1986) hairy brushes + Hertzmann (1998) multi-scale layering.
+Pure Blender Python + NumPy (no 3D-filter shortcuts, no outlines, no Blender motion blur).
+"""
+import os
+import sys
+import math
+import json
+import time
+import numpy as np
+from PIL import Image
+
+ROOT = "/home/antigravity/chorus1_experiment"
+sys.path.insert(0, os.path.join(ROOT, "blender_stage"))
+sys.path.insert(0, os.path.join(ROOT, "painter_stage"))
+
+import terrain_math as tm
+import palette as pal
+from brushes import build_or_load_brush_library
+from wind_and_floaters import get_floaters_for_frame
+from upward_grass_and_props import (
+    draw_upward_framing_grass,
+    draw_f3b_hat_and_skirt,
+    draw_f6_bottom_grass_fringe,
+)
+
+DEFAULT_PARAMS = {
+    # Stage control
+    "enable_motion_stretch": True,
+    "enable_floaters": True,
+    "enable_breathing": True,
+
+    # Underpainting & Sky/Cloud brushwork
+    "sky_stroke_alpha": 0.62,
+    "sky_stroke_scale": 1.05,
+    "cloud_stroke_alpha": 0.92,
+    "cloud_scale": 1.05,
+    "ground_underpaint_alpha": 0.84,
+
+    # Grass & Hollow brushwork
+    "grass_width_scale": 1.25,
+    "grass_length_scale": 1.15,
+    "grass_alpha": 0.94,
+    "grass_min_w_frac": 0.006,   # 0.6% of H (Section 7.5)
+    "grass_max_w_frac": 0.042,   # 4.2% of H
+    "hollow_contrast": 1.0,
+    "wave_bright_strength": 0.72,
+    "cloud_shadow_strength": 0.85,
+
+    # Motion stretch (chorus1_revision_01_004.md P0 Item 1 REWRITE — ONE unified camera motion field!)
+    "motion_thresh_low": 0.005,          # 0.5% of W -> camera-still threshold [待测]
+    "motion_thresh_high": 0.065,         # 6.5% of W -> peak motion stretch
+    "motion_tail_gain": 0.85,            # short controlled tail multiplier
+    "motion_max_tail_w_frac": 0.04,      # Item 1.3 [待测]: max 4% of frame width (~51px @ 720p)
+    "motion_max_obj_frac": 0.33,         # Item 1.3: tail NEVER exceeds 1/3 of object's screen size!
+    "motion_secondary_cap": 0.30,        # Item 1.1 [待测]: secondary camera motion component <= 30% of dominant!
+    "motion_temp_max_delta": 0.15,       # Item 1.2 [待测]: <=15% frame-to-frame speed change cap
+    "motion_cam_still_w_frac": 0.005,    # Item 1.4 [待测]: <0.5% W/frame -> camera basically still -> particle own streak
+    "motion_particle_max_diam_mul": 2.0, # Item 1.5 [待测]: particle own elongated stroke <= 2x diameter
+    "motion_drag_blend_speed": 0.016,    # speed_w where brush switches to broad_drag (tail >= 68% head width!)
+    "motion_sky_stretch_gain": 0.72,
+    "motion_speed_abs_start": 0.018,     # Item 7: camera speed where wide-and-few abstraction starts
+    "motion_speed_abs_full": 0.068,      # speed where Anchor 2 reaches 65-75% wide-and-few abstraction
+    "motion_speed_abs_max": 0.76,
+
+    # Breathing (Section 7.7)
+    "breath_pos_frac": 0.0014,
+    "breath_angle_deg": 1.8,
+
+    # Finishing layer (Section 7.2 #7)
+    "paper_strength": 0.032,
+    "film_grain_strength": 0.012,
+    "shadow_lift_blue": 0.035,
+    "highlight_cap": 0.96,
+}
+
+
+# Precomputed subtle woven paper texture (tileable/screen-sized)
+_PAPER_CACHE = {}
+_MOTION_PROFILE_CACHE = {}
+
+
+def get_paper_texture(H, W, state=0):
+    key = (H, W, state)
+    if key in _PAPER_CACHE:
+        return _PAPER_CACHE[key]
+    rng = np.random.default_rng(7700 + state * 137)
+    g_lo = rng.normal(0.0, 1.0, (H // 6, W // 6)).astype(np.float32)
+    g_hi = rng.normal(0.0, 1.0, (H // 2, W // 2)).astype(np.float32)
+    p_lo = np.array(Image.fromarray(np.clip((g_lo * 0.25 + 0.5) * 255, 0, 255).astype(np.uint8))
+                    .resize((W, H), Image.BILINEAR), dtype=np.float32) / 255.0 - 0.5
+    p_hi = np.array(Image.fromarray(np.clip((g_hi * 0.25 + 0.5) * 255, 0, 255).astype(np.uint8))
+                    .resize((W, H), Image.BILINEAR), dtype=np.float32) / 255.0 - 0.5
+    fib_x = rng.normal(0.0, 0.35, (H, 1)).astype(np.float32)
+    tex = np.clip((0.55 * p_lo + 0.45 * p_hi + 0.08 * fib_x) * 2.0, -1.0, 1.0)
+    _PAPER_CACHE[key] = tex
+    return tex
+
+
+def project_points(pts_world, cam_pos, cam_R, focal_mm, sensor_w_mm, W, H):
+    """Project (N,3) world points to screen (sx, sy, z_cam).
+    Blender camera: +X right, +Y up, -Z forward.
+    Screen: sx in [0, W] left->right, sy in [0, H] top->bottom.
+    """
+    rel = pts_world - cam_pos[None, :]
+    p_cam = rel @ cam_R
+    z_cam = -p_cam[:, 2]
+    f_px = (focal_mm / sensor_w_mm) * float(W)
+    inv_z = 1.0 / np.maximum(z_cam, 1e-4)
+    sx = 0.5 * W + (p_cam[:, 0] * f_px) * inv_z
+    sy = 0.5 * H - (p_cam[:, 1] * f_px) * inv_z
+    return sx, sy, z_cam, f_px
+
+
+def _sample_bilinear(tex, uf, vf):
+    """Vectorized bilinear texture sampler (Item 12: eliminates ALL point-sampling staircases!)."""
+    TH, TW = tex.shape
+    x = np.clip(uf, 0.0, 1.0) * (TW - 1.0005)
+    y = np.clip(vf, 0.0, 1.0) * (TH - 1.0005)
+    x0 = x.astype(np.int32)
+    y0 = y.astype(np.int32)
+    x1 = np.minimum(x0 + 1, TW - 1)
+    y1 = np.minimum(y0 + 1, TH - 1)
+    fx = x - x0
+    fy = y - y0
+    return (
+        (1.0 - fy) * ((1.0 - fx) * tex[y0, x0] + fx * tex[y0, x1])
+        + fy * ((1.0 - fx) * tex[y1, x0] + fx * tex[y1, x1])
+    )
+
+
+def _fit_lowfreq_field(rx, ry, dx, dy, sec_cap=0.30):
+    """Item 1.1: Fit exact 4-DOF low-frequency rigid camera screen field (NO depth parallax noise!):
+        dx(rx, ry) = tx + zoom_s * rx + roll_r * ry
+        dy(rx, ry) = ty + zoom_s * ry - roll_r * rx
+    where (rx, ry) = (x - cx, y - cy).
+    Then apply Dominant-Component Rule: dominant component = 100%, secondary components <= sec_cap (30%) of dominant!
+    Returns (tx, ty, roll_r, zoom_s, rms_px).
+    """
+    tx = float(np.mean(dx))
+    ty = float(np.mean(dy))
+    dx_c = dx - tx
+    dy_c = dy - ty
+    r2_sum = float(np.sum(rx * rx + ry * ry)) + 1e-6
+    zoom_s = float(np.sum(rx * dx_c + ry * dy_c) / r2_sum)
+    roll_r = float(np.sum(ry * dx_c - rx * dy_c) / r2_sum)
+
+    # RMS pixel speed of each pure component across the probe grid
+    r_rms = math.sqrt(float(np.mean(rx * rx + ry * ry)) + 1e-6)
+    mag_T = math.hypot(tx, ty)
+    mag_R = abs(roll_r) * r_rms
+    mag_Z = abs(zoom_s) * r_rms
+
+    dom = max(mag_T, mag_R, mag_Z)
+    if dom < 1e-4:
+        return 0.0, 0.0, 0.0, 0.0, 0.0
+
+    # Clamp secondary components to <= sec_cap (30% [待测]) of dominant!
+    cap = dom * sec_cap
+    if mag_T < dom - 1e-6 and mag_T > cap:
+        sc = cap / mag_T
+        tx *= sc; ty *= sc
+    if mag_R < dom - 1e-6 and mag_R > cap:
+        roll_r *= (cap / mag_R)
+    if mag_Z < dom - 1e-6 and mag_Z > cap:
+        zoom_s *= (cap / mag_Z)
+
+    rms_px = math.sqrt((tx * tx + ty * ty) + (roll_r * r_rms) ** 2 + (zoom_s * r_rms) ** 2)
+    return tx, ty, roll_r, zoom_s, rms_px
+
+
+def eval_camera_field_at(x, y, prof, W, H, is_sky=False):
+    """Evaluate unified low-frequency camera motion trail vector (ux, uy, local_spd_px) at screen (x, y).
+    Trail points strictly OPPOSITE to apparent image motion (-dx, -dy) so objects drag cleanly behind camera motion!
+    """
+    if is_sky:
+        tx, ty, roll_r, zoom_s = prof["s_tx"], prof["s_ty"], prof["s_roll"], 0.0
+    else:
+        tx, ty, roll_r, zoom_s = prof["g_tx"], prof["g_ty"], prof["g_roll"], prof["g_zoom"]
+    rx = x - 0.5 * W
+    ry = y - 0.5 * H
+    # Apparent image displacement of a static world point
+    dx = tx + zoom_s * rx + roll_r * ry
+    dy = ty + zoom_s * ry - roll_r * rx
+    mag = math.hypot(dx, dy)
+    if mag < 1e-4:
+        return 1.0, 0.0, 0.0
+    # Trail stretches opposite to apparent screen motion (-dx, -dy)
+    return -dx / mag, -dy / mag, mag
+
+
+def get_shot_motion_profile(frame_idx, W, H, params):
+    """chorus1_revision_01_004.md P0 Item 1–3, 5, 7:
+    Precomputed shot-level unified low-frequency 4-DOF camera motion field (T, R, Z)!
+      - Uses M=4 arc substeps inside each 12fps _StepTime (1/12s) step.
+      - Extracts pure rigid camera screen field (tx, ty, roll_rad, zoom_s) with ZERO depth parallax noise.
+      - Enforces Dominant-Component Rule: secondary components <= 30% [待测] of dominant!
+      - Temporal smoothing <= 15%/frame [待测], STRICT ZERO at every cut boundary & dead stop (<0.0035*W)!
+    """
+    info = tm.get_shot_info(frame_idx)
+    shot = info["shot"]
+    max_delta = float(params.get("motion_temp_max_delta", 0.15))
+    sec_cap = float(params.get("motion_secondary_cap", 0.30))
+    key = (shot, int(W), int(H), round(max_delta, 4), round(sec_cap, 3))
+
+    if key not in _MOTION_PROFILE_CACHE:
+        s0, s1 = tm.SHOT_RANGES[shot]
+        n = s1 - s0
+        raw_g = np.zeros((n, 5), dtype=np.float32)  # tx, ty, roll, zoom, rms_px
+        raw_s = np.zeros((n, 5), dtype=np.float32)
+
+        gx, gy = np.meshgrid(np.linspace(-0.34, 0.34, 5), np.linspace(-0.22, 0.22, 3))
+        gx = gx.ravel(); gy = gy.ravel()
+        rx_grid = gx * float(W)
+        ry_grid = gy * float(H)
+
+        M = 4  # 4 arc substeps per 12fps _StepTime!
+        for k_loc in range(n):
+            f = s0 + k_loc
+            fi = tm.get_shot_info(f)
+            sm = fi.get("special_mode")
+            # Item 2: Strictly zero at cut boundaries, internal cuts (F3a->F3b f=77, F4 dissolve f=136), macros, freeze!
+            if k_loc == 0 or fi.get("is_grey_placeholder") or sm in ("f5_petal_macro", "f5_sky_tail", "f6_ink_macro", "f6_tip_macro", "f6_freeze", "f4_dissolve"):
+                continue
+            prev_fi = tm.get_shot_info(f - 1)
+            if prev_fi.get("special_mode") != sm:
+                continue
+
+            pose_curr = tm.get_camera_pose_at_float(float(f), shot_override=shot, special_mode=sm)
+            cam_p = pose_curr["pos"]
+            cam_R = pose_curr["R"]
+            h_above = max(0.6, float(cam_p[2] - tm.terrain_height(cam_p[0], cam_p[1])))
+            d_ground = float(np.clip(h_above * 2.2, 2.2, 16.0))
+            f_px = (pose_curr["focal_mm"] / pose_curr["sensor_width_mm"]) * float(W)
+            rx_c = gx * (float(W) / f_px)
+            ry_c = -gy * (float(H) / f_px)
+            rays_c = np.column_stack([rx_c, ry_c, -np.ones_like(rx_c)])
+            rays_w = rays_c @ cam_R.T
+            rays_w /= (np.linalg.norm(rays_w, axis=1, keepdims=True) + 1e-8)
+            pts_g = cam_p[None, :] + rays_w * d_ground
+            pts_s = cam_p[None, :] + rays_w * 4500.0
+
+            poses = [tm.get_camera_pose_at_float(float(f - 1) + step / float(M), shot_override=shot, special_mode=sm) for step in range(M + 1)]
+            dxg_tot = np.zeros_like(rx_grid, dtype=np.float64)
+            dyg_tot = np.zeros_like(ry_grid, dtype=np.float64)
+            dxs_tot = np.zeros_like(rx_grid, dtype=np.float64)
+            dys_tot = np.zeros_like(ry_grid, dtype=np.float64)
+            ok_g = np.ones(len(rx_grid), dtype=bool)
+            ok_s = np.ones(len(rx_grid), dtype=bool)
+
+            for st in range(M):
+                pa, pb = poses[st], poses[st + 1]
+                xga, yga, zga, _ = project_points(pts_g, pa["pos"], pa["R"], pa["focal_mm"], pa["sensor_width_mm"], W, H)
+                xgb, ygb, zgb, _ = project_points(pts_g, pb["pos"], pb["R"], pb["focal_mm"], pb["sensor_width_mm"], W, H)
+                ok_g &= (zga > 0.1) & (zgb > 0.1)
+                dxg_tot += (xgb - xga)
+                dyg_tot += (ygb - yga)
+
+                xsa, ysa, zsa, _ = project_points(pts_s, pa["pos"], pa["R"], pa["focal_mm"], pa["sensor_width_mm"], W, H)
+                xsb, ysb, zsb, _ = project_points(pts_s, pb["pos"], pb["R"], pb["focal_mm"], pb["sensor_width_mm"], W, H)
+                ok_s &= (zsa > 1.0) & (zsb > 1.0)
+                dxs_tot += (xsb - xsa)
+                dys_tot += (ysb - ysa)
+
+            if np.sum(ok_g) >= 6:
+                raw_g[k_loc] = _fit_lowfreq_field(rx_grid[ok_g], ry_grid[ok_g], dxg_tot[ok_g], dyg_tot[ok_g], sec_cap=sec_cap)
+            if np.sum(ok_s) >= 6:
+                raw_s[k_loc] = _fit_lowfreq_field(rx_grid[ok_s], ry_grid[ok_s], dxs_tot[ok_s], dys_tot[ok_s], sec_cap=sec_cap)
+
+        # Temporal smoothing with <= 15% [待测] slew cap on scalar magnitude, STRICT zero at stops (< 0.0035 * W)!
+        def _smooth_field(raw_mat):
+            spd_w = raw_mat[:, 4] / float(W)
+            sm_spd = np.zeros(n, dtype=np.float32)
+            # Mild 3-tap kernel only inside active motion
+            tmp_s = spd_w.copy()
+            for i in range(1, n - 1):
+                if spd_w[i] >= 0.0032:
+                    wp = 0.22 if spd_w[i - 1] >= 0.0032 else 0.0
+                    wn = 0.22 if spd_w[i + 1] >= 0.0032 else 0.0
+                    tmp_s[i] = wp * spd_w[i - 1] + (1.0 - wp - wn) * spd_w[i] + wn * spd_w[i + 1]
+                else:
+                    tmp_s[i] = 0.0
+            for i in range(n):
+                if spd_w[i] < 0.0032:
+                    sm_spd[i] = 0.0
+                    continue
+                if i == 0 or sm_spd[i - 1] < 0.0035:
+                    sm_spd[i] = min(tmp_s[i], max(0.008, tmp_s[i] * 0.72)) if i > 0 else 0.0
+                else:
+                    pv = sm_spd[i - 1]
+                    sm_spd[i] = float(np.clip(tmp_s[i], pv * (1.0 - max_delta), pv * (1.0 + max_delta)))
+            # Scale raw 4-DOF field smoothly to match rate-limited magnitude (preserves exact direction ratio!)
+            out_mat = np.zeros_like(raw_mat)
+            for i in range(n):
+                if sm_spd[i] > 1e-5 and raw_mat[i, 4] > 1e-4:
+                    sc = (sm_spd[i] * float(W)) / float(raw_mat[i, 4])
+                    out_mat[i, :4] = raw_mat[i, :4] * sc
+                    out_mat[i, 4] = sm_spd[i]  # stored as fraction of W!
+            return out_mat
+
+        sm_g = _smooth_field(raw_g)
+        sm_s = _smooth_field(raw_s)
+        _MOTION_PROFILE_CACHE[key] = (s0, sm_g, sm_s)
+
+    s0, sm_g, sm_s = _MOTION_PROFILE_CACHE[key]
+    idx = int(np.clip(frame_idx - s0, 0, len(sm_g) - 1))
+    g_spd_w = float(sm_g[idx, 4])
+    s_spd_w = float(sm_s[idx, 4])
+    cam_spd_w = max(g_spd_w, s_spd_w)
+    abs_s0 = float(params.get("motion_speed_abs_start", 0.018))
+    abs_s1 = float(params.get("motion_speed_abs_full", 0.068))
+    abs_max = float(params.get("motion_speed_abs_max", 0.76))
+    speed_abs = float(np.clip((g_spd_w - abs_s0) / max(abs_s1 - abs_s0, 1e-4), 0.0, 1.0) * abs_max)
+    return {
+        "g_tx": float(sm_g[idx, 0]), "g_ty": float(sm_g[idx, 1]),
+        "g_roll": float(sm_g[idx, 2]), "g_zoom": float(sm_g[idx, 3]),
+        "spd_g_w": g_spd_w,
+        "s_tx": float(sm_s[idx, 0]), "s_ty": float(sm_s[idx, 1]),
+        "s_roll": float(sm_s[idx, 2]), "spd_s_w": s_spd_w,
+        "cam_spd_w": cam_spd_w,
+        "roll_rad": float(sm_s[idx, 2]) if abs(sm_s[idx, 2]) > abs(sm_g[idx, 2]) else float(sm_g[idx, 2]),
+        "speed_abs": speed_abs,
+    }
+
+
+_MOTION_PROFILE_24_CACHE = {}
+
+
+def get_shot_motion_profile_24(f24, W, H, params, cut_overrides=None):
+    """24fps-native 4-DOF low-frequency camera motion field (chorus1_cuts_handoff_001.md):
+      - Moving cameras evaluate on 1s (24fps) with 1.45x cinema shutter bridge so rapid moves stay fluid;
+      - Static shots, cut start frames, and F6e freeze are STRICTLY 0.0 (zero camera smear on F6e freeze!).
+    """
+    import timeline_24fps as t24
+    ov = cut_overrides or {}
+    rec = t24.get_shot_record_24(f24)
+    sid, sg, fs, fe, cam_on_ones, smode, b0, b1 = rec
+    zero_prof = {
+        "g_tx": 0.0, "g_ty": 0.0, "g_roll": 0.0, "g_zoom": 0.0, "spd_g_w": 0.0,
+        "s_tx": 0.0, "s_ty": 0.0, "s_roll": 0.0, "spd_s_w": 0.0,
+        "cam_spd_w": 0.0, "roll_rad": 0.0, "speed_abs": 0.0,
+    }
+    if (not cam_on_ones) or smode in ("f6_freeze", "grey_placeholder", "f5_petal_macro", "f6_ink_macro", "f6_tip_macro"):
+        return zero_prof
+
+    max_delta = float(params.get("motion_temp_max_delta", 0.15))
+    sec_cap = float(params.get("motion_secondary_cap", 0.30))
+    ov_key = tuple(sorted(ov.items()))
+    key = (sid, int(W), int(H), round(max_delta, 4), round(sec_cap, 3), ov_key)
+
+    if key not in _MOTION_PROFILE_24_CACHE:
+        n = fe - fs
+        raw_g = np.zeros((n, 5), dtype=np.float32)
+        raw_s = np.zeros((n, 5), dtype=np.float32)
+        gx, gy = np.meshgrid(np.linspace(-0.34, 0.34, 5), np.linspace(-0.22, 0.22, 3))
+        gx = gx.ravel(); gy = gy.ravel()
+        rx_grid = gx * float(W)
+        ry_grid = gy * float(H)
+        shutter_mul = 1.45  # smooth 24fps shutter scaling linking <=5 deg/frame steps cleanly
+
+        for k_loc in range(n):
+            ff = fs + k_loc
+            fi = t24.get_shot_info_24(ff, cut_overrides=ov)
+            # First frame of moving shot uses forward finite difference on constant/high-speed cuts (F1b) or zero at start
+            if k_loc == 0:
+                if sid in ("05-01b",):
+                    pa = t24.get_camera_pose_24(ff, cut_overrides=ov)
+                    pb = t24.get_camera_pose_24(min(fe - 1, ff + 1), cut_overrides=ov)
+                else:
+                    continue
+            else:
+                if fi.get("dissolve_east", False):
+                    continue
+                pa = t24.get_camera_pose_24(ff - 1, cut_overrides=ov)
+                pb = t24.get_camera_pose_24(ff, cut_overrides=ov)
+
+            cam_p, cam_R = pb["pos"], pb["R"]
+            h_above = max(0.6, float(cam_p[2] - tm.terrain_height(cam_p[0], cam_p[1])))
+            d_ground = float(np.clip(h_above * 2.2, 2.2, 16.0))
+            f_px = (pb["focal_mm"] / pb["sensor_width_mm"]) * float(W)
+            rx_c = gx * (float(W) / f_px)
+            ry_c = -gy * (float(H) / f_px)
+            rays_c = np.column_stack([rx_c, ry_c, -np.ones_like(rx_c)])
+            rays_w = rays_c @ cam_R.T
+            rays_w /= (np.linalg.norm(rays_w, axis=1, keepdims=True) + 1e-8)
+            pts_g = cam_p[None, :] + rays_w * d_ground
+            pts_s = cam_p[None, :] + rays_w * 4500.0
+
+            xga, yga, zga, _ = project_points(pts_g, pa["pos"], pa["R"], pa["focal_mm"], pa["sensor_width_mm"], W, H)
+            xgb, ygb, zgb, _ = project_points(pts_g, pb["pos"], pb["R"], pb["focal_mm"], pb["sensor_width_mm"], W, H)
+            ok_g = (zga > 0.1) & (zgb > 0.1)
+            if np.sum(ok_g) >= 6:
+                raw_g[k_loc] = _fit_lowfreq_field(rx_grid[ok_g], ry_grid[ok_g], (xgb - xga)[ok_g] * shutter_mul, (ygb - yga)[ok_g] * shutter_mul, sec_cap=sec_cap)
+
+            xsa, ysa, zsa, _ = project_points(pts_s, pa["pos"], pa["R"], pa["focal_mm"], pa["sensor_width_mm"], W, H)
+            xsb, ysb, zsb, _ = project_points(pts_s, pb["pos"], pb["R"], pb["focal_mm"], pb["sensor_width_mm"], W, H)
+            ok_s = (zsa > 1.0) & (zsb > 1.0)
+            if np.sum(ok_s) >= 6:
+                raw_s[k_loc] = _fit_lowfreq_field(rx_grid[ok_s], ry_grid[ok_s], (xsb - xsa)[ok_s] * shutter_mul, (ysb - ysa)[ok_s] * shutter_mul, sec_cap=sec_cap)
+
+        def _sm24(raw_mat):
+            spd_w = raw_mat[:, 4] / float(W)
+            out_mat = np.zeros_like(raw_mat)
+            prev_s = 0.0
+            for i in range(n):
+                if spd_w[i] < 0.0028:
+                    prev_s = 0.0
+                    continue
+                if i == 0 or prev_s < 0.0030:
+                    s_cur = float(spd_w[i])
+                else:
+                    s_cur = float(np.clip(spd_w[i], prev_s * (1.0 - max_delta), prev_s * (1.0 + max_delta)))
+                prev_s = s_cur
+                if raw_mat[i, 4] > 1e-4:
+                    sc = (s_cur * float(W)) / float(raw_mat[i, 4])
+                    out_mat[i, :4] = raw_mat[i, :4] * sc
+                    out_mat[i, 4] = s_cur
+            return out_mat
+
+        _MOTION_PROFILE_24_CACHE[key] = (fs, _sm24(raw_g), _sm24(raw_s))
+
+    fs0, sm_g, sm_s = _MOTION_PROFILE_24_CACHE[key]
+    idx = int(np.clip(f24 - fs0, 0, len(sm_g) - 1))
+    g_spd_w = float(sm_g[idx, 4])
+    s_spd_w = float(sm_s[idx, 4])
+    cam_spd_w = max(g_spd_w, s_spd_w)
+    abs_s0 = float(params.get("motion_speed_abs_start", 0.018))
+    abs_s1 = float(params.get("motion_speed_abs_full", 0.068))
+    abs_max = float(params.get("motion_speed_abs_max", 0.76))
+    speed_abs = float(np.clip((g_spd_w - abs_s0) / max(abs_s1 - abs_s0, 1e-4), 0.0, 1.0) * abs_max)
+    return {
+        "g_tx": float(sm_g[idx, 0]), "g_ty": float(sm_g[idx, 1]),
+        "g_roll": float(sm_g[idx, 2]), "g_zoom": float(sm_g[idx, 3]),
+        "spd_g_w": g_spd_w,
+        "s_tx": float(sm_s[idx, 0]), "s_ty": float(sm_s[idx, 1]),
+        "s_roll": float(sm_s[idx, 2]), "spd_s_w": s_spd_w,
+        "cam_spd_w": cam_spd_w,
+        "roll_rad": float(sm_s[idx, 2]) if abs(sm_s[idx, 2]) > abs(sm_g[idx, 2]) else float(sm_g[idx, 2]),
+        "speed_abs": speed_abs,
+    }
+
+
+def draw_curved_stroke(canvas, x0, y0, x1, y1, sag_px, hw_px, brush_mask, col0, col1=None, alpha_scale=1.0,
+                       val_mod_tex=None, val_strength=0.0, char_mask=None, stroke_z=0.0, depth_buf=None,
+                       force_behind_char=False):
+    """High-speed vectorized quadratic curved ribbon rasterizer with BILINEAR Strassmann brush sampling
+    (Item 12: zero stair-stepping!) and optional character-blockout occlusion guard.
+    """
+    H, W, _ = canvas.shape
+    dx = x1 - x0
+    dy = y1 - y0
+    L = math.hypot(dx, dy)
+    if L < 1.8 or hw_px < 0.75 or alpha_scale < 0.025:
+        return
+
+    tx = dx / L
+    ty = dy / L
+    nx = -ty
+    ny = tx
+
+    mx = 0.5 * (x0 + x1) + sag_px * nx
+    my = 0.5 * (y0 + y1) + sag_px * ny
+    pad = hw_px + 1.5
+    bx0 = max(0, int(math.floor(min(x0, x1, mx) - pad)))
+    bx1 = min(W, int(math.ceil(max(x0, x1, mx) + pad)))
+    by0 = max(0, int(math.floor(min(y0, y1, my) - pad)))
+    by1 = min(H, int(math.ceil(max(y0, y1, my) + pad)))
+    if bx1 <= bx0 or by1 <= by0:
+        return
+
+    xs = np.arange(bx0, bx1, dtype=np.float32) + (0.5 - x0)
+    ys = np.arange(by0, by1, dtype=np.float32) + (0.5 - y0)
+
+    inv_L = 1.0 / L
+    u = xs[None, :] * (tx * inv_L) + ys[:, None] * (ty * inv_L)
+    d = xs[None, :] * nx + ys[:, None] * ny
+
+    if abs(sag_px) > 0.6:
+        y_c = (4.0 * sag_px) * u * (1.0 - u)
+        slope = (4.0 * sag_px * inv_L) * (1.0 - 2.0 * u)
+        v = (d - y_c) / (hw_px * np.sqrt(1.0 + slope * slope))
+    else:
+        v = d * (1.0 / hw_px)
+
+    mask = (u >= 0.0) & (u <= 1.0) & (v >= -1.0) & (v <= 1.0)
+    # Protect closer grey-blockout character pixels (obj_id==9) from background ground/grass strokes!
+    if char_mask is not None and depth_buf is not None:
+        cm_p = char_mask[by0:by1, bx0:bx1]
+        if cm_p.any():
+            if force_behind_char:
+                mask = mask & (~cm_p)
+            else:
+                db_p = depth_buf[by0:by1, bx0:bx1]
+                mask = mask & (~(cm_p & (stroke_z > db_p + 0.03)))
+    if not mask.any():
+        return
+
+    u_m = u[mask]
+    v_m = 0.5 * v[mask] + 0.5
+    a = _sample_bilinear(brush_mask, u_m, v_m) * alpha_scale
+
+    patch = canvas[by0:by1, bx0:bx1]
+    dst = patch[mask]
+    if col1 is not None:
+        uk = u_m[:, None]
+        col = col0[None, :] * (1.0 - uk) + col1[None, :] * uk
+    else:
+        col = col0[None, :]
+
+    if val_mod_tex is not None and val_strength > 1e-4:
+        vm = _sample_bilinear(val_mod_tex, u_m, v_m) * float(val_strength)
+        col = np.clip(col * (1.0 + vm[:, None]), 0.035, 0.96)
+
+    patch[mask] = dst + (col - dst) * a[:, None]
+
+
+def draw_stamp(canvas, cx, cy, rx, ry, angle_rad, alpha_tex, col_base, edge_tex=None, col_edge=None,
+               alpha_scale=1.0, val_tex=None, val_strength=0.0):
+    """Fast rotated elliptical stamp with BILINEAR sampling & tactile pigment/paper modulation (Item 12!)."""
+    H, W, _ = canvas.shape
+    rmax = max(rx, ry) + 1.5
+    if rmax < 1.3 or alpha_scale < 0.02:
+        return
+    bx0 = max(0, int(math.floor(cx - rmax)))
+    bx1 = min(W, int(math.ceil(cx + rmax)))
+    by0 = max(0, int(math.floor(cy - rmax)))
+    by1 = min(H, int(math.ceil(cy + rmax)))
+    if bx1 <= bx0 or by1 <= by0:
+        return
+
+    xs = np.arange(bx0, bx1, dtype=np.float32) + (0.5 - cx)
+    ys = np.arange(by0, by1, dtype=np.float32) + (0.5 - cy)
+    ca, sa = math.cos(angle_rad), math.sin(angle_rad)
+    lx = (xs[None, :] * ca + ys[:, None] * sa) / max(rx, 0.8)
+    ly = (-xs[None, :] * sa + ys[:, None] * ca) / max(ry, 0.8)
+
+    mask = (lx >= -1.0) & (lx <= 1.0) & (ly >= -1.0) & (ly <= 1.0)
+    if not mask.any():
+        return
+
+    uf = 0.5 * lx[mask] + 0.5
+    vf = 0.5 * ly[mask] + 0.5
+    a = _sample_bilinear(alpha_tex, uf, vf) * alpha_scale
+
+    if edge_tex is not None and col_edge is not None:
+        e = _sample_bilinear(edge_tex, uf, vf)[:, None]
+        col = col_base[None, :] * (1.0 - e) + col_edge[None, :] * e
+    else:
+        col = np.broadcast_to(col_base[None, :], (len(uf), 3)).copy()
+
+    if val_tex is not None and val_strength > 1e-4:
+        vm = _sample_bilinear(val_tex, uf, vf) * float(val_strength)
+        # Apply subtle organic warm/cool pigment modulation (keeps matte watercolor look, NEVER pure white/black!)
+        col = np.clip(col * (1.0 + vm[:, None]), 0.04, 0.95)
+
+    patch = canvas[by0:by1, bx0:bx1]
+    dst = patch[mask]
+    patch[mask] = dst + (col - dst) * a[:, None]
+
+
+def build_sky_background(H, W, cam_R, focal_mm, sensor_w_mm, sky):
+    """Compute exact per-pixel analytical sky gradient from camera ray elevation (zero gaps ever!).
+    Item 7 (Rev02_001): For Afternoon Warm Gold (Sky 2), add directional low-sun afternoon warmth glow
+    toward the western horizon so overhead upward shots NEVER read as flat uniform sand!
+    """
+    f_px = (focal_mm / sensor_w_mm) * float(W)
+    xs = (np.arange(W, dtype=np.float32) + 0.5 - 0.5 * W) / f_px
+    ys = (0.5 * H - (np.arange(H, dtype=np.float32) + 0.5)) / f_px
+    # World ray direction: d = x * R[:,0] + y * R[:,1] - R[:,2]
+    r_len = np.sqrt(xs[None, :] ** 2 + ys[:, None] ** 2 + 1.0)
+    rx = (xs[None, :] * float(cam_R[0, 0]) + ys[:, None] * float(cam_R[0, 1]) - float(cam_R[0, 2])) / r_len
+    ry = (xs[None, :] * float(cam_R[1, 0]) + ys[:, None] * float(cam_R[1, 1]) - float(cam_R[1, 2])) / r_len
+    rz = (xs[None, :] * float(cam_R[2, 0]) + ys[:, None] * float(cam_R[2, 1]) - float(cam_R[2, 2])) / r_len
+    elev = np.arcsin(np.clip(rz, -1.0, 1.0))
+    bg = pal.sky_gradient_color(elev, sky).astype(np.float32)
+
+    # Sky 2 Afternoon Warm Gold (grass_tint[0] > 1.03 and ambient_mix < 0.30): add clear sunlit directional gradient!
+    g_r = float(sky["grass_tint"][0])
+    amix = float(sky["ambient_mix"])
+    if g_r > 1.02 and amix < 0.32:
+        w2 = float(np.clip((g_r - 1.02) / 0.08, 0.0, 1.0))
+        sd = sky["sun_dir"]
+        sd = sd / (np.linalg.norm(sd) + 1e-8)
+        sun_dot = np.clip(rx * float(sd[0]) + ry * float(sd[1]) + rz * float(sd[2]), -1.0, 1.0)
+        # Sun-side sky glows warm luminous afternoon gold; opposite high sky shifts airy pale cool cream-sky!
+        t_warm = np.clip((sun_dot + 0.25) / 1.15, 0.0, 1.0)
+        t_warm = t_warm * t_warm * (3.0 - 2.0 * t_warm)
+        c_cool_zen = np.array([0.92, 0.90, 0.75], dtype=np.float32)  # airy pale sunlit warm cream-gold zenith (zero grey!)
+        c_warm_sun = np.array([0.99, 0.81, 0.44], dtype=np.float32)  # luminous warm amber-gold glow toward horizon/sun
+        dir_tint = c_cool_zen[None, None, :] * (1.0 - t_warm[..., None]) + c_warm_sun[None, None, :] * t_warm[..., None]
+        bg = bg * (1.0 - 0.62 * w2) + dir_tint * (0.62 * w2)
+
+    return np.clip(bg, 0.035, 0.96).astype(np.float32)
+
+
+def _paint_cel_character_pass(canvas, base_rgb, char_mask, brushes, sky, shot, info, frame_idx, b_state, b_pos_px,
+                              cam_pos=None, cam_R=None, focal_mm=35.0, sensor_w_mm=36.0, override_info=None,
+                              eff_abstraction=0.0):
+    """Rev02_001 Items 1 & 6 (chorus1_revision_02_001.md):
+    Transform smooth 3D Cycles character regions (obj_id == 9) into authentic hand-painted Cel gouache:
+      1. Grounded contact shadow directly hugging Amy_Lying on the pressed meadow grass (Item 1: 贴地接触阴影)
+      2. Visible layered dry-brush flat/sweep gouache strokes strictly inside char_mask following local Cel zones
+         (light collared shirt, dark slim trousers, pale skin, short dark hair, light cuff -> NEVER smooth 3D grey!)
+      3. On 05-03a (Anchor 3, Item 6): crisp painted shirt-collar opening & cloth fold strokes so shoulder/collar
+         reads unmistakably as light-colored shirt cloth, NEVER grey rocks!
+      4. On lying-ground shots (F1, F4 overhead, turnaround, aerial): 3D world-locked fine grass blades around
+         Amy's East-hollow footprint overlapping his outer ~6-12px silhouette rim (clipped to eroded char_core so
+         face/chest stay 100% clear while grass physically drapes over body edges -> Item 1: 草叶搭在身体边缘!).
+    """
+    H, W, _ = canvas.shape
+    ys_c, xs_c = np.where(char_mask)
+    if len(xs_c) < 20:
+        return
+    bx0, bx1 = int(xs_c.min()), int(xs_c.max()) + 1
+    by0, by1 = int(ys_c.min()), int(ys_c.max()) + 1
+    bw, bh = max(1, bx1 - bx0), max(1, by1 - by0)
+    # Item 2/1 polish: During high-speed F1 dive (0-1.5s), skip crisp sticker shadow on tiny distant Amy (<95px)
+    if shot == "F1" and eff_abstraction > 0.32 and max(bw, bh) < 95:
+        return
+    is_f3a = (override_info is None and shot == "F3" and info.get("special_mode") != "f3b_hat_hold")
+    is_lying_ground = (
+        (override_info is not None)
+        or (shot == "F1")
+        or (shot == "F4" and float(info.get("local_beat", 0.0)) < 8.5)
+    )
+
+    # 1) Grounded contact shadow directly beneath Amy_Lying on painted grass (F1, F4 overhead, turnaround/aerial!)
+    if is_lying_ground and not is_f3a:
+        sh_col = pal.grass_color_for_sky(pal.GRASS_DARK * 0.56 + pal.MOON_BLUE * 0.28, sky).astype(np.float32)
+        rad_sh = max(3, min(16, int(round(0.062 * min(bw, bh)))))
+        ox_s = max(2, rad_sh // 2)
+        oy_s = max(2, rad_sh // 2)
+        pad = rad_sh + 6
+        sy0, sy1 = max(0, by0 - pad), min(H, by1 + pad)
+        sx0, sx1 = max(0, bx0 - pad), min(W, bx1 + pad)
+        sub_m = char_mask[sy0:sy1, sx0:sx1]
+        dil = np.zeros_like(sub_m, dtype=np.float32)
+        for dy in (-rad_sh, -rad_sh // 2, 0, rad_sh // 2, rad_sh):
+            for dx in (-rad_sh, -rad_sh // 2, 0, rad_sh // 2, rad_sh):
+                sy_src0 = max(0, -dy - oy_s)
+                sy_src1 = sub_m.shape[0] - max(0, dy + oy_s)
+                sx_src0 = max(0, -dx - ox_s)
+                sx_src1 = sub_m.shape[1] - max(0, dx + ox_s)
+                sy_dst0 = max(0, dy + oy_s)
+                sy_dst1 = sub_m.shape[0] - max(0, -dy - oy_s)
+                sx_dst0 = max(0, dx + ox_s)
+                sx_dst1 = sub_m.shape[1] - max(0, -dx - ox_s)
+                if sy_src1 > sy_src0 and sx_src1 > sx_src0:
+                    dil[sy_dst0:sy_dst1, sx_dst0:sx_dst1] += sub_m[sy_src0:sy_src1, sx_src0:sx_src1]
+        dil = np.clip(dil / 11.0, 0.0, 1.0)
+        sh_a = dil * (~sub_m).astype(np.float32) * 0.48
+        if np.any(sh_a > 0.01):
+            patch = canvas[sy0:sy1, sx0:sx1]
+            patch[:] = patch * (1.0 - sh_a[..., None]) + sh_col[None, None, :] * sh_a[..., None]
+
+    # 2) Paint Cel-shaded dry-brush gouache strokes INSIDE char_mask (replacing smooth CG shading!)
+    flat_b = brushes["flat"]
+    flat_v = brushes.get("flat_val", None)
+    sweep_b = brushes["sweep"]
+    sweep_v = brushes.get("sweep_val", None)
+    rng_c = np.random.default_rng(9102027 + (b_state * 13 if is_f3a else 0))
+
+    char_buf = base_rgb[by0:by1, bx0:bx1].copy()
+    local_mask = char_mask[by0:by1, bx0:bx1]
+
+    if len(xs_c) > 30:
+        pts_c = np.stack([xs_c - xs_c.mean(), ys_c - ys_c.mean()], axis=1).astype(np.float32)
+        cov = (pts_c.T @ pts_c) / float(len(xs_c))
+        evals, evecs = np.linalg.eigh(cov)
+        dom_v = evecs[:, 1]
+        dom_ang = math.atan2(float(dom_v[1]), float(dom_v[0]))
+    else:
+        dom_ang = 0.0
+
+    n_pix = int(local_mask.sum())
+    n_strokes = int(np.clip(n_pix // 110, 80, 280))
+    pick_idx = rng_c.integers(0, len(xs_c), size=n_strokes)
+    stroke_scale = float(np.clip(math.sqrt(max(n_pix, 200)) * 0.145, 7.0, 34.0))
+
+    for si in range(n_strokes):
+        px = int(xs_c[pick_idx[si]]) - bx0
+        py = int(ys_c[pick_idx[si]]) - by0
+        col_s = base_rgb[py + by0, px + bx0].copy()
+        col_s = np.clip(col_s * float(rng_c.uniform(0.94, 1.06)), 0.04, 0.95).astype(np.float32)
+        ang = dom_ang + float(rng_c.uniform(-0.32, 0.32))
+        slen = stroke_scale * float(rng_c.uniform(0.85, 1.95))
+        hw_s = stroke_scale * float(rng_c.uniform(0.16, 0.34))
+        dx_s, dy_s = 0.5 * slen * math.cos(ang), 0.5 * slen * math.sin(ang)
+        b_i = si % len(flat_b)
+        b_tex = flat_b[b_i] if (si % 3 != 0) else sweep_b[b_i]
+        v_tex = (flat_v[b_i] if flat_v is not None else None) if (si % 3 != 0) else (sweep_v[b_i] if sweep_v is not None else None)
+        draw_curved_stroke(
+            char_buf, px - dx_s, py - dy_s, px + dx_s, py + dy_s,
+            slen * float(rng_c.uniform(-0.08, 0.08)), hw_s, b_tex, col_s, None, 0.78,
+            val_mod_tex=v_tex, val_strength=0.085
+        )
+
+    # 3) On 05-03a (Anchor 3, Item 6): crisp painted pale-shirt folds, shoulder seam & open collar crease!
+    if is_f3a:
+        sh_fold_c = np.array([0.52, 0.56, 0.66], dtype=np.float32)
+        sh_hi_c   = np.array([0.93, 0.91, 0.87], dtype=np.float32)
+        skin_sh_c = np.array([0.74, 0.66, 0.61], dtype=np.float32)
+        for fi, (fx0, fy0, fx1, fy1, sag_f, hw_f, col_f, alp_f) in enumerate([
+            (0.10, 0.62, 0.44, 0.44,  10.0, 5.5, sh_fold_c, 0.78),
+            (0.18, 0.82, 0.54, 0.58,  12.0, 6.2, sh_fold_c, 0.82),
+            (0.32, 0.92, 0.64, 0.68,   9.0, 5.2, sh_fold_c, 0.74),
+            (0.12, 0.55, 0.46, 0.37,   8.0, 7.5, sh_hi_c,   0.72),
+            (0.24, 0.76, 0.58, 0.52,   9.0, 7.0, sh_hi_c,   0.68),
+            (0.62, 0.22, 0.78, 0.72, -16.0, 6.0, sh_hi_c,   0.92),
+            (0.65, 0.24, 0.81, 0.74, -15.0, 4.2, sh_fold_c, 0.88),
+            (0.74, 0.36, 0.92, 0.62,  -8.0, 5.0, skin_sh_c, 0.68),
+        ]):
+            draw_curved_stroke(
+                char_buf, fx0 * bw, fy0 * bh, fx1 * bw, fy1 * bh,
+                sag_f, hw_f, sweep_b[fi % len(sweep_b)], col_f, None, alp_f,
+                val_mod_tex=sweep_v[fi % len(sweep_v)] if sweep_v is not None else None, val_strength=0.06
+            )
+
+    patch_dst = canvas[by0:by1, bx0:bx1]
+    patch_dst[local_mask] = char_buf[local_mask]
+
+    # 4) Item 1 (草叶搭在身体边缘): 3D world-locked edge grass blades curving organically over BOTH sides of Amy's outer rim!
+    if is_lying_ground and not is_f3a and cam_pos is not None and cam_R is not None and min(bw, bh) >= 24:
+        rad_e = max(3, min(9, int(round(0.036 * min(bw, bh)))))
+        char_core = char_mask.copy()
+        sub_c = char_mask[by0:by1, bx0:bx1]
+        eroded = sub_c.copy()
+        for dy, dx in ((-rad_e, 0), (rad_e, 0), (0, -rad_e), (0, rad_e),
+                       (-rad_e // 2, -rad_e // 2), (rad_e // 2, rad_e // 2),
+                       (-rad_e // 2, rad_e // 2), (rad_e // 2, -rad_e // 2)):
+            s_r0, s_r1 = max(0, -dy), sub_c.shape[0] - max(0, dy)
+            s_c0, s_c1 = max(0, -dx), sub_c.shape[1] - max(0, dx)
+            d_r0, d_r1 = max(0, dy), sub_c.shape[0] - max(0, -dy)
+            d_c0, d_c1 = max(0, dx), sub_c.shape[1] - max(0, -dx)
+            tmp = np.zeros_like(sub_c, dtype=bool)
+            if s_r1 > s_r0 and s_c1 > s_c0:
+                tmp[d_r0:d_r1, d_c0:d_c1] = sub_c[s_r0:s_r1, s_c0:s_c1]
+            eroded &= tmp
+        char_core[by0:by1, bx0:bx1] = eroded
+
+        # 52 deterministic 3D world grass tips hugging East hollow (0.0, 0.02) draping over BOTH left & right body edges!
+        rng_g = np.random.default_rng(4402026)
+        n_rim = 52
+        p0_list, p1_list = [], []
+        for gi in range(n_rim):
+            side = -1.0 if (gi % 2 == 0) else 1.0
+            ty_w = float(rng_g.uniform(-0.86, 0.72))
+            if ty_w > 0.56:
+                half_w = 0.13
+            elif ty_w > 0.05:
+                half_w = 0.21
+            else:
+                half_w = 0.16
+            rx = side * (half_w + float(rng_g.uniform(0.08, 0.22)))
+            ry = 0.02 + ty_w
+            rz = float(tm.terrain_height(rx, ry)) + 0.06
+            # Tip curves gently INWARD across outer edge of sleeve/trousers on BOTH sides!
+            tx = side * (half_w - float(rng_g.uniform(0.06, 0.13)))
+            ty_t = ry + float(rng_g.uniform(-0.07, 0.11))
+            tz = rz + float(rng_g.uniform(0.12, 0.24))
+            p0_list.append([rx, ry, rz])
+            p1_list.append([tx, ty_t, tz])
+        p0_arr = np.array(p0_list, dtype=np.float64)
+        p1_arr = np.array(p1_list, dtype=np.float64)
+        gx0, gy0, gz0, f_px_c = project_points(p0_arr, cam_pos, cam_R, focal_mm, sensor_w_mm, W, H)
+        gx1, gy1, gz1, _ = project_points(p1_arr, cam_pos, cam_R, focal_mm, sensor_w_mm, W, H)
+        g_cols = [
+            pal.grass_color_for_sky(pal.GRASS_DARK * 0.90, sky).astype(np.float32),
+            pal.grass_color_for_sky(pal.GRASS_MID, sky).astype(np.float32),
+            pal.grass_color_for_sky(pal.GRASS_BRIGHT, sky).astype(np.float32),
+        ]
+        for gi in range(n_rim):
+            if gz0[gi] < 0.20 or gz1[gi] < 0.20:
+                continue
+            L_g = math.hypot(float(gx1[gi] - gx0[gi]), float(gy1[gi] - gy0[gi]))
+            if L_g < 4.0 or L_g > 0.35 * H:
+                continue
+            hw_g = float(np.clip(0.017 * f_px_c / max(gz1[gi], 0.3), 2.0, 5.8))
+            sag_g = L_g * (0.12 if (gi % 2 == 0) else -0.12)
+            c_g0 = g_cols[0 if (gi % 3 == 0) else 1]
+            c_g1 = g_cols[2 if (gi % 2 == 0) else 1]
+            draw_curved_stroke(
+                canvas, float(gx0[gi]), float(gy0[gi]), float(gx1[gi]), float(gy1[gi]),
+                sag_g, hw_g, sweep_b[gi % len(sweep_b)], c_g0, c_g1, 0.94,
+                val_mod_tex=sweep_v[gi % len(sweep_v)] if sweep_v is not None else None, val_strength=0.055,
+                char_mask=char_core, stroke_z=float(gz1[gi]), depth_buf=None, force_behind_char=True
+            )
+
+
+
+def compute_underpaint_ground_strokes(H, W, base_rgb, depth, obj_id, cam_pos, cam_R, focal_mm, sensor_w_mm,
+                                      sky, frame_idx, info, params, brushes, prev_cam=None):
+    pass
+
+
+def _compute_world_stroke_endpoints(anchors, frame_idx, wind_state, cloud_shift_rad=0.0, down_amt=0.0, shot="F1"):
+    """Compute 3D world-space (p_root, p_tip) for every anchor at a given frame & wind state."""
+    pos = anchors["pos"].astype(np.float64)
+    typ = anchors["type"]
+    h = anchors["height"].astype(np.float64)
+    bend = anchors["bend"].astype(np.float64)
+    dxy = anchors["dir_xy"].astype(np.float64)
+    aux = anchors["aux"].astype(np.float64)
+    N = len(typ)
+
+    p_root = pos.copy()
+    p_tip = pos.copy()
+    bright_wave = np.zeros(N, dtype=np.float32)
+
+    # 1. Meadow grass & hierarchical ground blocks (type=0)
+    lod_arr = anchors["lod"]
+    w_lag = anchors["wind_lag"].astype(np.float64) if "wind_lag" in anchors else np.zeros(N, dtype=np.float64)
+    w_stiff = anchors["wind_stiff"].astype(np.float64) if "wind_stiff" in anchors else np.ones(N, dtype=np.float64)
+
+    # 1a) Large ground gouache blocks (lod=3 near-large, lod=4 macro-large) & mid-ring boundary strokes (lod=1, aux>0.5):
+    m0_broad = (typ == 0) & ((lod_arr >= 3) | ((lod_arr == 1) & (aux > 0.5)))
+    if np.any(m0_broad):
+        xs, ys = pos[m0_broad, 0], pos[m0_broad, 1]
+        hh = h[m0_broad]
+        dx_b, dy_b = dxy[m0_broad, 0].copy(), dxy[m0_broad, 1].copy()
+        _, _, bw, _ = tm.grass_wave_at(xs, ys, frame_idx, wind_state)
+        is_l3 = (lod_arr[m0_broad] == 3)
+        if np.any(is_l3):
+            if wind_state in ("gale", "aftermath"):
+                # Item 1: Grass strokes ALWAYS flow predominantly East (+X, world wind)!
+                # In aftermath (F4), concentric bright/dark ripple waves show in color (bw) while brushstrokes stay Eastward (ZERO vortex swirl!)
+                r3 = np.sqrt(xs[is_l3] ** 2 + ys[is_l3] ** 2)
+                w_keep = tm.smoothstep(22.0, 42.0, r3) if wind_state == "gale" else np.zeros_like(r3)
+                wx_l3 = (1.0 - w_keep) * 1.0 + w_keep * dx_b[is_l3]
+                wy_l3 = (1.0 - w_keep) * (0.12 * np.sin(xs[is_l3] * 0.14 + ys[is_l3] * 0.11)) + w_keep * dy_b[is_l3]
+                wn = np.sqrt(wx_l3 * wx_l3 + wy_l3 * wy_l3 + 1e-6)
+                dx_b[is_l3] = wx_l3 / wn
+                dy_b[is_l3] = wy_l3 / wn
+        x_a = xs - 0.5 * hh * dx_b
+        y_a = ys - 0.5 * hh * dy_b
+        x_b = xs + 0.5 * hh * dx_b
+        y_b = ys + 0.5 * hh * dy_b
+        z_lift = np.where(lod_arr[m0_broad] == 4, 0.35, 0.24)
+        p_root[m0_broad, 0] = x_a
+        p_root[m0_broad, 1] = y_a
+        p_root[m0_broad, 2] = tm.terrain_height(x_a, y_a) + z_lift
+        p_tip[m0_broad, 0] = x_b
+        p_tip[m0_broad, 1] = y_b
+        p_tip[m0_broad, 2] = tm.terrain_height(x_b, y_b) + z_lift
+        bright_wave[m0_broad] = bw.astype(np.float32)
+
+    # 1b) Upright fine & near-medium grass tufts (lod=0, or lod=1 with aux<=0.5)
+    m0 = (typ == 0) & (~m0_broad)
+    if np.any(m0):
+        xs, ys, zs = pos[m0, 0], pos[m0, 1], pos[m0, 2]
+        hh = h[m0].copy()
+        aux_m0 = aux[m0]
+        # Gate tall edge-framing rings strictly to their intended upward shots so stray blades never cross F6/F4!
+        is_sky_ring = (aux_m0 > 2.25) & (aux_m0 < 2.75)   # aux=2.5 (F2/F5)
+        is_f6_fringe = (aux_m0 > 2.75)                    # aux=3.0 (F6 bottom edge at 60 deg)
+        if shot not in ("F2", "F5"):
+            hh = np.where(is_sky_ring, np.minimum(hh, 0.46), hh)
+        if shot != "F6":
+            hh = np.where(is_f6_fringe, np.minimum(hh, 0.46), hh)
+        else:
+            # Keep F6 bottom-edge grass fringe cleanly along bottom 12-20% at 60 deg tilt (Rev02 Item 8) without poking into mid-sky!
+            hh = np.where(is_f6_fringe, np.minimum(hh, 0.94), hh)
+
+        bb = bend[m0]
+        is_med = (lod_arr[m0] == 1)
+        be, bn, bw, up_sc = tm.grass_wave_at(xs, ys, frame_idx, wind_state, lag_sec=w_lag[m0], stiff=w_stiff[m0])
+
+        fan_x = dxy[m0, 0] * 0.20 * hh
+        fan_y = dxy[m0, 1] * 0.20 * hh
+
+        if wind_state == "gale":
+            eff_h = np.where(is_med, np.minimum(hh, 0.58), hh)
+            lean_x = np.maximum(0.28 * eff_h, (0.48 + 0.30 * bb + 0.68 * be) * eff_h) + fan_x
+            lean_y = (bn * 1.15) * eff_h + fan_y
+            horiz = np.sqrt(lean_x * lean_x + lean_y * lean_y)
+            dz = np.sqrt(np.maximum(0.08 * eff_h * eff_h, (eff_h * 1.05) ** 2 - 0.52 * horiz * horiz))
+        elif wind_state == "aftermath":
+            eff_h = np.minimum(hh, 0.48)
+            lean_x = (0.32 + 0.40 * be + 0.10 * bb) * eff_h + fan_x * 0.55
+            lean_y = (0.28 * bn + 0.05 * np.sin(xs * 1.1 + ys * 0.9)) * eff_h + fan_y * 0.55
+            dz = eff_h * (0.65 * (1.0 - 0.58 * down_amt) + 0.14)
+        else:
+            eff_h = np.where(is_med, np.minimum(hh, 0.56), hh)
+            lean_x = (be * (0.85 + 0.45 * bb)) * eff_h + fan_x
+            lean_y = bn * eff_h + fan_y
+            if shot == "F6":
+                lean_x = np.where(is_f6_fringe, 0.0, lean_x)
+                lean_y = np.where(is_f6_fringe, 0.0, lean_y)
+            dz = np.sqrt(np.maximum(0.25 * eff_h * eff_h, (eff_h * up_sc) ** 2 - 0.45 * (lean_x ** 2 + lean_y ** 2)))
+
+        p_tip[m0, 0] = xs + lean_x
+        p_tip[m0, 1] = ys + lean_y
+        p_tip[m0, 2] = zs + dz
+        bright_wave[m0] = bw.astype(np.float32)
+
+    # 2. Hollow grass (type=1): pressed flat outward from hollow center!
+    # Center bed (aux < -0.5) draws across root so dead center has ZERO donut hole!
+    # Pressed flat grass is unaffected by wind; rim grass (aux > 0.5) trembles gently in wind (Section 7.8.2)!
+    m1 = (typ == 1)
+    if np.any(m1):
+        xs, ys, zs = pos[m1, 0], pos[m1, 1], pos[m1, 2]
+        hh = h[m1]
+        ox, oy = dxy[m1, 0], dxy[m1, 1]
+        is_center = aux[m1] < -0.5
+        is_rim = aux[m1] > 0.5
+        be, _, bw, _ = tm.grass_wave_at(xs, ys, frame_idx, wind_state, lag_sec=w_lag[m1], stiff=w_stiff[m1])
+        # Center-bed strokes span [-0.35*h .. +0.65*h] around root so r=0 is 100% solid & natural!
+        p_root[m1, 0] = np.where(is_center, xs - ox * hh * 0.35, xs)
+        p_root[m1, 1] = np.where(is_center, ys - oy * hh * 0.35, ys)
+        p_root[m1, 2] = zs + 0.02
+        rim_trem = np.where(is_rim, be * 0.14, 0.0)
+        p_tip[m1, 0] = xs + ox * hh * np.where(is_rim, 0.68, np.where(is_center, 0.65, 0.85)) + rim_trem
+        p_tip[m1, 1] = ys + oy * hh * np.where(is_rim, 0.68, np.where(is_center, 0.65, 0.85))
+        p_tip[m1, 2] = zs + hh * np.where(is_rim, 0.38, 0.05)
+        bright_wave[m1] = (bw * 0.18).astype(np.float32)
+
+    # 3. Far ground (type=2): broad horizontal sweeping strokes synced with exact same Section 7.8 wind map!
+    m2 = (typ == 2)
+    if np.any(m2):
+        hh = h[m2]
+        dx_f = dxy[m2, 0]
+        dy_f = dxy[m2, 1]
+        zero_d = (dx_f * dx_f + dy_f * dy_f) < 1e-4
+        dx_f = np.where(zero_d, 1.0, dx_f)
+        dy_f = np.where(zero_d, 0.0, dy_f)
+        x_a = pos[m2, 0] - 0.5 * hh * dx_f
+        y_a = pos[m2, 1] - 0.5 * hh * dy_f
+        x_b = pos[m2, 0] + 0.5 * hh * dx_f
+        y_b = pos[m2, 1] + 0.5 * hh * dy_f
+        p_root[m2, 0] = x_a
+        p_root[m2, 1] = y_a
+        p_root[m2, 2] = tm.terrain_height(x_a, y_a) + 0.45
+        p_tip[m2, 0] = x_b
+        p_tip[m2, 1] = y_b
+        p_tip[m2, 2] = tm.terrain_height(x_b, y_b) + 0.45
+        _, _, bw_f, _ = tm.grass_wave_at(pos[m2, 0], pos[m2, 1], frame_idx, wind_state)
+        bright_wave[m2] = bw_f.astype(np.float32)
+
+    # 4. Wildflowers (type=3): sway gently with grass wind!
+    m3 = (typ == 3)
+    if np.any(m3):
+        be, bn, _, _ = tm.grass_wave_at(pos[m3, 0], pos[m3, 1], frame_idx, wind_state, lag_sec=w_lag[m3], stiff=w_stiff[m3])
+        p_root[m3, 0] = pos[m3, 0] + be * 0.36
+        p_root[m3, 1] = pos[m3, 1] + bn * 0.36
+        p_tip[m3] = p_root[m3] + np.array([0.0, 0.0, 0.05])
+
+    # 5. Lone tree trunk (type=4): vertical brush strokes
+    m4 = (typ == 4)
+    if np.any(m4):
+        p_root[m4, 2] = pos[m4, 2] - 0.5 * h[m4]
+        p_tip[m4, 2] = pos[m4, 2] + 0.5 * h[m4]
+
+    # 6. Lone tree canopy (type=5): horizontal-tilted painterly clusters
+    m5 = (typ == 5)
+    if np.any(m5):
+        ang = anchors["rand_angle"][m5] * 0.6
+        p_root[m5, 0] = pos[m5, 0] - 0.5 * h[m5] * np.cos(ang)
+        p_tip[m5, 0] = pos[m5, 0] + 0.5 * h[m5] * np.cos(ang)
+        p_root[m5, 2] = pos[m5, 2] - 0.35 * h[m5] * np.sin(ang)
+        p_tip[m5, 2] = pos[m5, 2] + 0.35 * h[m5] * np.sin(ang)
+
+    # 7. Sky dome (type=6) & Clouds (type=7) & Sea Line (type=8):
+    # Section 7.3 Zenith Rule: Below ~45 deg align horizontally along azimuth; smoothly transition 45->70 deg;
+    # ABOVE 70 deg align STRICTLY along world wind direction (+X West->East via Gram-Schmidt on sky sphere)!
+    # Completely eliminates the zenith vortex singularity in F2 (+78 deg), F5 (+68-74 deg), and Turnaround 17!
+    for m_sky, is_cloud, is_sea in ((typ == 6, False, False), (typ == 7, True, False), (typ == 8, False, True)):
+        if not np.any(m_sky):
+            continue
+        rad_s = np.linalg.norm(pos[m_sky], axis=1)
+        if is_cloud and abs(cloud_shift_rad) > 1e-6:
+            cx = pos[m_sky, 0] + cloud_shift_rad * rad_s
+            cy = pos[m_sky, 1]
+            cz = pos[m_sky, 2]
+            inv_n = rad_s / np.sqrt(cx * cx + cy * cy + cz * cz + 1e-6)
+            p_mid = np.column_stack([cx * inv_n, cy * inv_n, cz * inv_n])
+        else:
+            p_mid = pos[m_sky]
+
+        nx_s = p_mid[:, 0] / (rad_s + 1e-6)
+        ny_s = p_mid[:, 1] / (rad_s + 1e-6)
+        nz_s = p_mid[:, 2] / (rad_s + 1e-6)
+        az = np.arctan2(ny_s, nx_s)
+        el_deg = np.degrees(np.arcsin(np.clip(nz_s, -1.0, 1.0)))
+
+        # Horizontal azimuth tangent
+        taz_x, taz_y, taz_z = -np.sin(az), np.cos(az), np.zeros_like(az)
+
+        if is_sea:
+            tx, ty, tz = taz_x, taz_y, taz_z
+            tilt = np.zeros_like(az)
+        else:
+            # World wind (+1, 0, 0) projected onto sphere tangent plane: W - (W·N)N
+            tw_x = 1.0 - nx_s * nx_s
+            tw_y = -nx_s * ny_s
+            tw_z = -nx_s * nz_s
+            tw_n = np.sqrt(tw_x * tw_x + tw_y * tw_y + tw_z * tw_z + 1e-8)
+            tw_x /= tw_n; tw_y /= tw_n; tw_z /= tw_n
+
+            # Smooth transition 45° -> 70° elevation -> 100% West->East wind above 70°!
+            # For drifting clouds (is_cloud), use the cluster's birth elevation so fast F5 timelapse shift
+            # NEVER flips high-cloud strokes perpendicular to their cluster spine!
+            el_for_zen = np.degrees(anchors["dir_xy"][m_sky, 1]) if is_cloud else el_deg
+            w_zen = tm.smoothstep(45.0, 70.0, el_for_zen)
+            # Align azimuth tangent sign with wind tangent during blend so vectors never cancel
+            dot_tw = taz_x * tw_x + taz_y * tw_y
+            sgn = np.where(dot_tw < 0.0, -1.0, 1.0)
+            tx = (1.0 - w_zen) * (taz_x * sgn) + w_zen * tw_x
+            ty = (1.0 - w_zen) * (taz_y * sgn) + w_zen * tw_y
+            tz = (1.0 - w_zen) * taz_z + w_zen * tw_z
+            tn = np.sqrt(tx * tx + ty * ty + tz * tz + 1e-8)
+            tx /= tn; ty /= tn; tz /= tn
+            tilt = anchors["rand_angle"][m_sky] * 0.12
+
+        # Slight tangent-plane artistic tilt (orthogonal to N and T)
+        bx_s = ny_s * tz - nz_s * ty
+        by_s = nz_s * tx - nx_s * tz
+        bz_s = nx_s * ty - ny_s * tx
+        ct, st = np.cos(tilt), np.sin(tilt)
+        half_l = 0.5 * h[m_sky]
+        dx_s = (tx * ct + bx_s * st) * half_l
+        dy_s = (ty * ct + by_s * st) * half_l
+        dz_s = (tz * ct + bz_s * st) * half_l
+
+        p_root[m_sky, 0] = p_mid[:, 0] - dx_s
+        p_root[m_sky, 1] = p_mid[:, 1] - dy_s
+        p_root[m_sky, 2] = p_mid[:, 2] - dz_s
+        p_tip[m_sky, 0] = p_mid[:, 0] + dx_s
+        p_tip[m_sky, 1] = p_mid[:, 1] + dy_s
+        p_tip[m_sky, 2] = p_mid[:, 2] + dz_s
+
+    return p_root, p_tip, bright_wave
+
+
+def render_painterly_frame(cache_npz_path, anchors, brushes, params=None,
+                           frame_idx=40, prev_cam=None, prev2_cam=None,
+                           override_info=None, out_png=None,
+                           info_24=None, m_prof_24=None, floaters_24=None):
+    """Render one complete hand-painted frame from Blender info cache + world anchors!"""
+    if params is None:
+        params = DEFAULT_PARAMS
+    else:
+        merged = dict(DEFAULT_PARAMS)
+        merged.update(params)
+        params = merged
+
+    # Ensure anchors is an in-memory dict (NEVER index compressed NpzFile inside per-stroke loop -> 25x faster!)
+    if not isinstance(anchors, dict):
+        anchors = {k: anchors[k] for k in anchors.files}
+
+    if info_24 is not None:
+        info = dict(info_24)
+    else:
+        info = dict(tm.get_shot_info(frame_idx)) if override_info is None else dict(override_info)
+
+    # Handle neutral slate-grey placeholder frames (#525763 low-flash) cleanly
+    if info.get("is_grey_placeholder", False):
+        cache = np.load(cache_npz_path) if cache_npz_path and os.path.exists(cache_npz_path) else None
+        H, W = (cache["base_rgb"].shape[:2]) if cache is not None else (720, 1280)
+        img_u8 = np.zeros((H, W, 3), dtype=np.uint8)
+        img_u8[:, :, 0] = 82; img_u8[:, :, 1] = 87; img_u8[:, :, 2] = 99
+        if out_png:
+            os.makedirs(os.path.dirname(out_png), exist_ok=True)
+            Image.fromarray(img_u8).save(out_png)
+        return img_u8, {"ok": True, "placeholder": True}
+
+    cache = np.load(cache_npz_path)
+    base_rgb = cache["base_rgb"].astype(np.float32) / 255.0
+    depth = cache["depth"].astype(np.float32)
+    obj_id = cache["obj_id"]
+    cam_pos = cache["cam_pos"].astype(np.float64)
+    cam_R = cache["cam_R"].astype(np.float64)
+    focal_mm = float(cache["focal_mm"])
+    sensor_w_mm = float(cache["sensor_width_mm"])
+    H, W = base_rgb.shape[:2]
+
+    # Current sky palette
+    sa, sb, sbl = info.get("sky_a", 1), info.get("sky_b", 1), info.get("sky_blend", 0.0)
+    sky = pal.get_sky(sa) if sbl <= 1e-4 else pal.blend_skies(sa, sb, sbl)
+    wind_state = info.get("wind_state", "gale")
+    abstraction = float(info.get("abstraction", 0.0))
+    cloud_speed = float(info.get("cloud_speed", 1.0))
+
+    # Content frame stays strictly on 12fps TWOS (content_f12 = f24 // 2) even when camera moves on 1s @ 24fps!
+    shot = info.get("shot", "F1")
+    if info_24 is not None:
+        eff_frame = info.get("freeze_ref_frame") if info.get("freeze_ref_frame") is not None else int(info.get("content_f12", frame_idx))
+    else:
+        eff_frame = info.get("freeze_ref_frame") if info.get("freeze_ref_frame") is not None else frame_idx
+        if info.get("special_mode") == "f6_freeze":
+            prev_cam = tm.get_camera_pose(322)
+
+    # ------------------------------------------------------------------
+    # LAYER 0: CANVAS BASE & CHARACTER BLOCKOUT MASK (obj_id == 9, Item 6)
+    # ------------------------------------------------------------------
+    sky_bg = build_sky_background(H, W, cam_R, focal_mm, sensor_w_mm, sky)
+    is_sky_pix = (obj_id == 0)
+    char_mask = (obj_id == 9)
+    has_char = bool(np.any(char_mask))
+    canvas = np.where(is_sky_pix[..., None], sky_bg, base_rgb).astype(np.float32)
+
+    # ------------------------------------------------------------------
+    # SHOT-LEVEL UNIFIED LOW-FREQUENCY CAMERA MOTION FIELD (chorus1_revision_01_004.md Item 1 & cuts_handoff!)
+    # ------------------------------------------------------------------
+    if m_prof_24 is not None:
+        m_prof = m_prof_24 if params["enable_motion_stretch"] else {
+            "g_tx": 0.0, "g_ty": 0.0, "g_roll": 0.0, "g_zoom": 0.0, "spd_g_w": 0.0,
+            "s_tx": 0.0, "s_ty": 0.0, "s_roll": 0.0, "spd_s_w": 0.0,
+            "cam_spd_w": 0.0, "roll_rad": 0.0, "speed_abs": 0.0,
+        }
+    elif params["enable_motion_stretch"] and override_info is None:
+        m_prof = get_shot_motion_profile(eff_frame, W, H, params)
+    else:
+        m_prof = {
+            "g_tx": 0.0, "g_ty": 0.0, "g_roll": 0.0, "g_zoom": 0.0, "spd_g_w": 0.0,
+            "s_tx": 0.0, "s_ty": 0.0, "s_roll": 0.0, "spd_s_w": 0.0,
+            "cam_spd_w": 0.0, "roll_rad": 0.0, "speed_abs": 0.0,
+        }
+    spd_g_w = float(m_prof["spd_g_w"])
+    spd_s_w = float(m_prof["spd_s_w"])
+    cam_spd_w = float(m_prof["cam_spd_w"])
+    roll_rate = float(m_prof["roll_rad"])
+    eff_abstraction = max(abstraction, float(m_prof["speed_abs"]))
+
+    # Uniform orthographic screen-projected World East (+X) used ONLY for explicit eastward brushstroke dissolves!
+    wx_s = float(cam_R[0, 0])
+    wy_s = -float(cam_R[0, 1])
+    wn = math.hypot(wx_s, wy_s)
+    wind_2d = np.array([wx_s / wn, wy_s / wn], dtype=np.float32) if wn > 0.08 else np.array([1.0, 0.0], dtype=np.float32)
+
+    # ------------------------------------------------------------------
+    # PROJECT ALL WORLD ANCHORS (Wind expressed ONLY via grass posture & bright/dark wave!)
+    # ------------------------------------------------------------------
+    t_sec = eff_frame / tm.FPS
+    cloud_shift_curr = (t_sec * 0.0085 * cloud_speed) % 1.4 - 0.3
+    down_amt = float(np.clip((float(cam_R[2, 2]) - 0.30) / 0.65, 0.0, 1.0))
+    up_amt = float(np.clip((-float(cam_R[2, 2]) - 0.50) / 0.35, 0.0, 1.0))
+
+    p_root, p_tip, bright_wave = _compute_world_stroke_endpoints(
+        anchors, eff_frame, wind_state, cloud_shift_curr, down_amt=down_amt, shot=shot
+    )
+    p_mid = 0.5 * (p_root + p_tip)
+
+    typ = anchors["type"]
+    lod = anchors["lod"]
+
+    sx0, sy0, z0, f_px = project_points(p_root, cam_pos, cam_R, focal_mm, sensor_w_mm, W, H)
+    sx1, sy1, z1, _ = project_points(p_tip, cam_pos, cam_R, focal_mm, sensor_w_mm, W, H)
+
+    # 3D near-plane clipping for foreground upright grass whose roots sit below upward cameras
+    z_near = 0.14
+    clip_up = (typ == 0) & (lod == 0) & (z1 > z_near + 0.02) & (z0 <= z_near)
+    if np.any(clip_up):
+        t_clip = np.clip((z_near - z0[clip_up]) / np.maximum(z1[clip_up] - z0[clip_up], 1e-4), 0.0, 0.90)
+        p_rc = p_root[clip_up] + t_clip[:, None] * (p_tip[clip_up] - p_root[clip_up])
+        cx0, cy0, cz0, _ = project_points(p_rc, cam_pos, cam_R, focal_mm, sensor_w_mm, W, H)
+        tx1, ty1 = sx1[clip_up], sy1[clip_up]
+        dx_c, dy_c = cx0 - tx1, np.maximum(cy0 - ty1, 18.0)
+        t_bot = np.clip((float(H) + 52.0 - ty1) / dy_c, 0.01, 4.5)
+        sx0[clip_up] = tx1 + dx_c * t_bot
+        sy0[clip_up] = ty1 + dy_c * t_bot
+        z0[clip_up] = np.maximum(cz0, 0.22)
+
+    sxm = 0.5 * (sx0 + sx1)
+    sym = 0.5 * (sy0 + sy1)
+    zm = 0.5 * (z0 + z1)
+
+    # Frustum + near-clip culling (Section 7.5: never draw closer than 0.08m!)
+    margin_px = 0.38 * W
+    in_front = (z0 > 0.08) & (z1 > 0.08)
+    in_view = (
+        (np.maximum(sx0, sx1) >= -margin_px) & (np.minimum(sx0, sx1) <= W + margin_px) &
+        (np.maximum(sy0, sy1) >= -margin_px) & (np.minimum(sy0, sy1) <= H + margin_px)
+    )
+    vis = in_front & in_view
+
+    # Item 16.2 & Urgent A3: Dedicated upward-gaze shots (F2, F5a, F5d)
+    use_upward_frame_grass = (
+        override_info is None and
+        (shot == "F2" or (shot == "F5" and info.get("special_mode") in (None, "f5_sky_tail")))
+    )
+    if use_upward_frame_grass:
+        is_old_ring = (typ == 0) & (anchors["aux"] > 2.25) & (anchors["aux"] < 2.75)
+        vis = vis & (~is_old_ring) & (~clip_up)
+
+    # Rev02_001 Items 3 & 4: On F6a & F6e, NEVER allow tall world grass rods to poke into upper 3/4 of sky!
+    use_f6_bottom_fringe = (
+        override_info is None and shot == "F6" and info.get("special_mode") in (None, "f6a_tilt_const", "f6_freeze")
+    )
+    if use_f6_bottom_fringe:
+        is_tall_f6 = (typ == 0) & ((anchors["aux"] > 2.25) | clip_up | (np.minimum(sy0, sy1) < 0.76 * H))
+        vis = vis & (~is_tall_f6)
+
+    # Breathing state strictly locked to 12fps twos content cycle!
+    b_state = (int(info.get("content_f12", frame_idx)) // 2) % 3
+    b_pos_px = (params["breath_pos_frac"] * H) if params["enable_breathing"] else 0.0
+    b_ang_rad = math.radians(params["breath_angle_deg"]) if params["enable_breathing"] else 0.0
+
+    vis_idx = np.where(vis)[0]
+    occ_sx = np.where(clip_up[vis_idx], sx1[vis_idx], sxm[vis_idx])
+    occ_sy = np.where(clip_up[vis_idx], sy1[vis_idx], sym[vis_idx])
+    sxm_v = np.clip(np.rint(occ_sx).astype(np.int32), 0, W - 1)
+    sym_v = np.clip(np.rint(occ_sy).astype(np.int32), 0, H - 1)
+    z_buf = depth[sym_v, sxm_v]
+    z_anc = zm[vis_idx]
+    t_anc = typ[vis_idx]
+
+    is_sky_anc = (t_anc >= 6)
+    l_anc = lod[vis_idx]
+    tol = np.where(t_anc == 2, 42.0 + 0.09 * z_anc,
+          np.where((t_anc == 4) | (t_anc == 5), 14.0,
+          np.where(l_anc == 4, 8.5 + 0.08 * z_anc,
+          np.where(l_anc == 3, 3.6 + 0.055 * z_anc,
+          np.where(l_anc == 2, 3.2 + 0.05 * z_anc, 0.78 + 0.038 * z_anc)))))
+    if has_char:
+        on_char = (obj_id[sym_v, sxm_v] == 9)
+        tol = np.where(on_char, 0.03, tol)
+    occ_diff = (z_buf + tol) - z_anc
+    occ_vis = np.where(is_sky_anc, 1.0, np.clip(occ_diff / np.maximum(0.45, 0.025 * z_anc), 0.0, 1.0))
+
+    keep_occ = occ_vis > 0.04
+    vis_idx = vis_idx[keep_occ]
+    occ_vis = occ_vis[keep_occ]
+
+    t_vis = typ[vis_idx]
+    sky_mask = (t_vis == 6)
+    sea_mask = (t_vis == 8)
+    cld_mask = (t_vis == 7)
+    wld_mask = (t_vis <= 5)
+
+    abs_thin = 1.0 - 0.72 * eff_abstraction
+    max_tail_px = float(params.get("motion_max_tail_w_frac", 0.04)) * W  # Item 1.3: <= 4% W (~51px @ 720p!)
+    max_obj_frac = float(params.get("motion_max_obj_frac", 0.33))       # Item 1.3: <= 1/3 object screen size!
+
+    # ==================================================================
+    # PASS A: SKY + SEA LINE + CLOUDS (painted on sky_bg!)
+    # Item 1: Unified camera field (is_sky=True -> only rotates/drags when camera turns, Item 14.2!)
+    # Item 1.3: Uses wide non-tapering broad_drag brush, short straight segments <= 4% W!
+    # ==================================================================
+    sky_canvas = sky_bg.copy()
+    flat_brushes = brushes["flat"]
+    flat_vals = brushes.get("flat_val", None)
+    cloud_brushes = brushes.get("cloud", flat_brushes)
+    cloud_vals = brushes.get("cloud_val", flat_vals)
+    sweep_brushes = brushes["sweep"]
+    sweep_vals = brushes.get("sweep_val", None)
+    broad_drag = brushes.get("broad_drag", flat_brushes)
+    broad_drag_vals = brushes.get("broad_drag_val", flat_vals)
+
+    is_f2_roll = (shot == "F2" and abs(roll_rate) > 0.008 and params["enable_motion_stretch"])
+
+    # A1. Sky dome broad gouache strokes (type=6)
+    sky_ids = vis_idx[sky_mask]
+    if len(sky_ids) > 0:
+        sky_ids = sky_ids[(anchors["id"][sky_ids] % 5) < 2]
+        order = np.argsort(-anchors["width"][sky_ids])
+        sky_ids = sky_ids[order]
+        for idx in sky_ids:
+            if eff_abstraction > 0.18 and ((anchors["id"][idx] * 2654435761) % 100) / 100.0 > (1.0 - 0.42 * eff_abstraction):
+                continue
+            x0, y0 = float(sx0[idx]), float(sy0[idx])
+            x1, y1 = float(sx1[idx]), float(sy1[idx])
+            bx = float(anchors["breath_dx"][idx, b_state]) * b_pos_px
+            by = float(anchors["breath_dy"][idx, b_state]) * b_pos_px
+            x0 += bx; x1 += bx; y0 += by; y1 += by
+
+            z_d = max(float(zm[idx]), 10.0)
+            hw = 0.5 * (float(anchors["width"][idx]) * f_px / z_d) * params["sky_stroke_scale"] * (1.0 + 0.55 * eff_abstraction)
+            hw = float(np.clip(hw, 0.025 * H, 0.088 * H))
+
+            b_idx = int(anchors["brush_id"][idx]) % len(flat_brushes)
+            b_tex = flat_brushes[b_idx]
+            v_tex = flat_vals[b_idx] if flat_vals is not None else None
+            v_str = 0.024
+            orig_l = max(math.hypot(x1 - x0, y1 - y0), 1e-4)
+            sag = float(anchors["bend"][idx]) * orig_l * 0.14
+
+            if is_f2_roll:
+                # Item 13: Preserve F2 rotating sky along unified rotational camera field (short straight wide strokes!)
+                cx_m, cy_m = 0.5 * (x0 + x1), 0.5 * (y0 + y1)
+                ux, uy, loc_px = eval_camera_field_at(cx_m, cy_m, m_prof, W, H, is_sky=True)
+                if loc_px > 1.5:
+                    t_roll = min(max_tail_px * 1.5, loc_px * 0.72 + abstraction * max_tail_px)
+                    l_use = max(orig_l, 0.12 * W)
+                    x0 = cx_m - 0.35 * l_use * ux
+                    y0 = cy_m - 0.35 * l_use * uy
+                    x1 = cx_m + (0.65 * l_use + t_roll) * ux
+                    y1 = cy_m + (0.65 * l_use + t_roll) * uy
+                    sag = 0.0
+                    if abs(roll_rate) > 0.06 or abstraction > 0.40:
+                        b_tex = broad_drag[b_idx]; v_tex = None
+            elif (params["enable_motion_stretch"] and spd_s_w > params["motion_thresh_low"]) or abstraction > 0.10:
+                # Item 14.2: Sky smears ONLY when camera rotates/tilts (spd_s_w > thresh) or during explicit shot dissolves (abstraction > 0.10)!
+                use_s_spd = spd_s_w if spd_s_w > params["motion_thresh_low"] else 0.0
+                m_sky = max(abstraction, float(np.clip((use_s_spd - 0.010) / 0.050, 0.0, 0.65)))
+                if m_sky > 0.02:
+                    cx_m, cy_m = 0.5 * (x0 + x1), 0.5 * (y0 + y1)
+                    if use_s_spd > params["motion_thresh_low"]:
+                        tx_t, ty_t, loc_px = eval_camera_field_at(cx_m, cy_m, m_prof, W, H, is_sky=True)
+                    else:
+                        tx_t, ty_t, loc_px = float(wind_2d[0]), float(wind_2d[1]), 0.0
+                    tail_len = min(max_tail_px, loc_px * params["motion_sky_stretch_gain"] + abstraction * max_tail_px)
+                    ox_n, oy_n = (x1 - x0) / orig_l, (y1 - y0) / orig_l
+                    if ox_n * tx_t + oy_n * ty_t < 0.0:
+                        ox_n, oy_n = -ox_n, -oy_n
+                    ux = ox_n * (1.0 - m_sky) + tx_t * m_sky
+                    uy = oy_n * (1.0 - m_sky) + ty_t * m_sky
+                    un = math.hypot(ux, uy) + 1e-6
+                    ux /= un; uy /= un
+                    l_use = max(orig_l, 0.14 * W)
+                    x0 = cx_m - 0.30 * l_use * ux
+                    y0 = cy_m - 0.30 * l_use * uy
+                    x1 = cx_m + (0.70 * l_use + tail_len * m_sky) * ux
+                    y1 = cy_m + (0.70 * l_use + tail_len * m_sky) * uy
+                    sag = float(anchors["bend"][idx]) * l_use * 0.06
+                    if (use_s_spd > 0.036 or abstraction > 0.38) and (b_idx % 2 == 0):
+                        b_tex = broad_drag[b_idx]; v_tex = None
+
+            rc = float(anchors["rand_color"][idx])
+            is_sky2_gold = (float(sky["grass_tint"][0]) > 1.02 and float(sky["ambient_mix"]) < 0.32)
+            if is_sky2_gold:
+                # Item 7: Sample directional sunlit sky_bg + painterly gold/cream tonal variation so Sky 2 NEVER reads as flat sand!
+                mx_i = int(np.clip(round(0.5 * (x0 + x1)), 0, W - 1))
+                my_i = int(np.clip(round(0.5 * (y0 + y1)), 0, H - 1))
+                base_c = sky_bg[my_i, mx_i]
+                col = np.clip(base_c * (1.0 + 0.052 * rc) + np.array([0.045, 0.022, -0.048], dtype=np.float32) * rc, 0.04, 0.96).astype(np.float32)
+                v_str = 0.045
+            else:
+                el_rad = float(anchors["aux"][idx])
+                base_c = pal.sky_gradient_color(el_rad, sky)
+                col = np.clip(base_c * (1.0 + 0.036 * rc) + (sky["horizon"] - sky["zenith"]) * (0.045 * rc), 0.03, 0.96).astype(np.float32)
+            draw_curved_stroke(sky_canvas, x0, y0, x1, y1, sag, min(hw, 0.062 * H), b_tex, col, None, params["sky_stroke_alpha"],
+                               val_mod_tex=v_tex, val_strength=v_str)
+
+    # A2. Western Sea Line (type=8)
+    sea_ids = vis_idx[sea_mask]
+    for idx in sea_ids:
+        x0, y0 = float(sx0[idx]), float(sy0[idx])
+        x1, y1 = float(sx1[idx]), float(sy1[idx])
+        hw = float(np.clip(0.008 * H, 4.0, 10.0))
+        b_tex = flat_brushes[int(anchors["brush_id"][idx]) % len(flat_brushes)]
+        col = sky["sea_line"].astype(np.float32)
+        draw_curved_stroke(sky_canvas, x0, y0, x1, y1, 0.0, hw, b_tex, col, None, 0.72)
+
+    # A3. Bold Sculptural 2-Tone Clouds (type=7): smooth cumulus brush (ZERO staircase steps, ZERO hair tails!)
+    cld_ids = vis_idx[cld_mask]
+    if len(cld_ids) > 0:
+        sort_key = anchors["color_tier"][cld_ids].astype(np.int32) * 2 + (anchors["aux"][cld_ids] > 0.5).astype(np.int32)
+        cld_ids = cld_ids[np.argsort(sort_key)]
+        for idx in cld_ids:
+            x0, y0 = float(sx0[idx]), float(sy0[idx])
+            x1, y1 = float(sx1[idx]), float(sy1[idx])
+            bx = float(anchors["breath_dx"][idx, b_state]) * b_pos_px
+            by = float(anchors["breath_dy"][idx, b_state]) * b_pos_px
+            x0 += bx; x1 += bx; y0 += by; y1 += by
+
+            z_d = max(float(zm[idx]), 10.0)
+            is_fly = float(anchors["aux"][idx]) > 0.5
+            hw = 0.5 * (float(anchors["width"][idx]) * f_px / z_d) * params["cloud_scale"]
+            hw = float(np.clip(hw, 0.014 * H if is_fly else 0.024 * H, 0.088 * H))
+            b_idx = int(anchors["brush_id"][idx]) % len(cloud_brushes)
+            b_tex = broad_drag[b_idx] if is_fly else cloud_brushes[b_idx]
+            v_tex = (broad_drag_vals[b_idx] if is_fly else cloud_vals[b_idx]) if cloud_vals is not None else None
+            orig_l = max(math.hypot(x1 - x0, y1 - y0), 1e-4)
+            sag = float(anchors["bend"][idx]) * orig_l * 0.14
+
+            if is_f2_roll:
+                cx_m, cy_m = 0.5 * (x0 + x1), 0.5 * (y0 + y1)
+                ux, uy, loc_px = eval_camera_field_at(cx_m, cy_m, m_prof, W, H, is_sky=True)
+                if loc_px > 1.5:
+                    t_roll = min(max_tail_px, orig_l * max_obj_frac, loc_px * 0.55 + abstraction * max_tail_px * 0.65)
+                    ox_n, oy_n = (x1 - x0) / orig_l, (y1 - y0) / orig_l
+                    if ox_n * ux + oy_n * uy < 0.0:
+                        ox_n, oy_n = -ox_n, -oy_n
+                    r_blend = float(np.clip(abs(roll_rate) / 0.14, 0.25, 0.78))
+                    bx = ox_n * (1.0 - r_blend) + ux * r_blend
+                    by = oy_n * (1.0 - r_blend) + uy * r_blend
+                    bn = math.hypot(bx, by) + 1e-6
+                    bx /= bn; by /= bn
+                    x0 = cx_m - 0.42 * orig_l * bx
+                    y0 = cy_m - 0.42 * orig_l * by
+                    x1 = cx_m + (0.58 * orig_l + t_roll) * bx
+                    y1 = cy_m + (0.58 * orig_l + t_roll) * by
+                    hw *= (1.0 + 0.22 * r_blend)
+                    sag = 0.0
+                    if abs(roll_rate) > 0.08 or abstraction > 0.45:
+                        b_tex = broad_drag[b_idx]; v_tex = None
+            elif (params["enable_motion_stretch"] and spd_s_w > params["motion_thresh_low"]) or abstraction > 0.10:
+                use_s_spd = spd_s_w if spd_s_w > params["motion_thresh_low"] else 0.0
+                # Preserve horizontal painterly cumulus silhouette during gentle pitch tilts (F6a)!
+                m_cld = max(abstraction, float(np.clip((use_s_spd - 0.022) / 0.060, 0.0, 0.25)))
+                if m_cld > 0.02:
+                    cx_m, cy_m = 0.5 * (x0 + x1), 0.5 * (y0 + y1)
+                    if use_s_spd > params["motion_thresh_low"]:
+                        tx_t, ty_t, loc_px = eval_camera_field_at(cx_m, cy_m, m_prof, W, H, is_sky=True)
+                    else:
+                        tx_t, ty_t, loc_px = float(wind_2d[0]), float(wind_2d[1]), 0.0
+                    tail_len = min(max_tail_px, orig_l * max_obj_frac, loc_px * 0.72 + abstraction * max_tail_px)
+                    ox_n, oy_n = (x1 - x0) / orig_l, (y1 - y0) / orig_l
+                    if ox_n * tx_t + oy_n * ty_t < 0.0:
+                        ox_n, oy_n = -ox_n, -oy_n
+                    ux = ox_n * (1.0 - m_cld) + tx_t * m_cld
+                    uy = oy_n * (1.0 - m_cld) + ty_t * m_cld
+                    un = math.hypot(ux, uy) + 1e-6
+                    ux /= un; uy /= un
+                    x0 = cx_m - 0.28 * orig_l * ux
+                    y0 = cy_m - 0.28 * orig_l * uy
+                    x1 = cx_m + (0.72 * orig_l + tail_len * m_cld) * ux
+                    y1 = cy_m + (0.72 * orig_l + tail_len * m_cld) * uy
+                    sag = 0.0
+                    if use_s_spd > 0.048 or abstraction > 0.35:
+                        b_tex = broad_drag[b_idx]; v_tex = None
+
+            rc = float(anchors["rand_color"][idx])
+            base_c = sky["cloud_light"] if anchors["color_tier"][idx] >= 1 else sky["cloud_dark"]
+            col = np.clip(base_c * (1.0 + 0.025 * rc), 0.03, 0.96).astype(np.float32)
+            # Item 16.1: In night skies (Sky 4 & 5), keep clouds softly subtle so bright blue ink drops own the scene!
+            night_cld_fade = 0.72 if sa >= 4 else 1.0
+            alp = (0.76 if is_fly else params["cloud_stroke_alpha"]) * (1.0 - 0.20 * eff_abstraction) * night_cld_fade
+            draw_curved_stroke(sky_canvas, x0, y0, x1, y1, sag, hw, b_tex, col, None, alp,
+                               val_mod_tex=v_tex, val_strength=0.028)
+
+    # Composite painted sky onto canvas strictly behind terrain!
+    canvas = np.where(is_sky_pix[..., None], sky_canvas, canvas)
+
+    # ==================================================================
+    # PASS B: GROUND, LONE TREE, GRASS SEA, HOLLOWS, WILDFLOWERS (Coarse-to-Fine Back-to-Front!)
+    # Section 7.5: ~60% Large Blocks (lod 3/4, type 2) -> ~30% Boundary/Edge Mid (lod 1) -> ~10% Focal Fine (lod 0)
+    # ==================================================================
+    wld_ids = vis_idx[wld_mask]
+    wld_occ = occ_vis[wld_mask]
+
+    if len(wld_ids) > 0:
+        z_sort = zm[wld_ids].copy()
+        t_w = typ[wld_ids]
+        l_w = lod[wld_ids]
+        w_w = anchors["width"][wld_ids]
+        # True Hertzmann coarse-to-fine ordering within depth neighborhood:
+        # Large ground masses ALWAYS paint underneath medium boundary strokes and fine focal tufts!
+        z_sort += np.where(t_w == 2, 24.0,
+                  np.where(l_w == 4, 14.0 + 0.08 * w_w,
+                  np.where(l_w == 3, 6.5 + 0.12 * w_w,
+                  np.where(l_w == 2, 3.0,
+                  np.where(l_w == 1, 0.85, 0.0)))))
+        # Lone tree sits cleanly atop its hilltop ground strokes; wildflowers sit at true depth so grass blades overlap them (Section 7.3)!
+        z_sort -= np.where((t_w == 4) | (t_w == 5), 48.0, 0.0)
+        order = np.argsort(-z_sort)
+        wld_ids = wld_ids[order]
+        wld_occ = wld_occ[order]
+
+        # Precompute sky-adjusted grass & canopy 3-tier colors
+        g_tiers = [
+            pal.grass_color_for_sky(pal.GRASS_DARK * 0.86 + pal.MOON_BLUE * 0.14, sky),
+            pal.grass_color_for_sky(pal.GRASS_MID, sky),
+            pal.grass_color_for_sky(pal.GRASS_BRIGHT, sky),
+        ]
+        c_tiers = [
+            pal.grass_color_for_sky(pal.CANOPY_DARK, sky),
+            pal.grass_color_for_sky(pal.CANOPY_MID, sky),
+            pal.grass_color_for_sky(pal.CANOPY_BRIGHT, sky),
+        ]
+        trunk_col = pal.grass_color_for_sky(pal.TREE_TRUNK, sky) if sky["ambient_mix"] > 0.2 else pal.TREE_TRUNK
+        flower_w = pal.FLOWER_WHITE * (1.0 - 0.52 * sky["ambient_mix"]) + sky["horizon"] * (0.52 * sky["ambient_mix"])
+        flower_c = pal.FLOWER_CORE * (1.0 - 0.52 * sky["ambient_mix"]) + sky["horizon"] * (0.52 * sky["ambient_mix"])
+
+        # Precompute cloud shadow for all visible world anchors in one vectorized call!
+        w_pos = p_mid[wld_ids]
+        has_cl_sh = (sa == 1 and sbl < 0.5)
+        w_sh = tm.cloud_shadow_at(w_pos[:, 0], w_pos[:, 1], eff_frame, sky_id=1) if has_cl_sh else np.zeros(len(wld_ids))
+
+        # Section 7.5 Anti-Sesame-Dot Zone-Boundary Detector
+        w_edge_score = np.ones(len(wld_ids), dtype=np.float32)
+        m_l1 = (typ[wld_ids] == 0) & (lod[wld_ids] == 1)
+        if np.any(m_l1):
+            p1x = w_pos[m_l1, 0]
+            p1y = w_pos[m_l1, 1]
+            r1 = np.sqrt(p1x * p1x + p1y * p1y)
+            step = np.clip(0.065 * r1, 1.8, 12.0)
+            if has_cl_sh:
+                s0 = w_sh[m_l1]
+                s_xp = tm.cloud_shadow_at(p1x + step, p1y, eff_frame, sky_id=1)
+                s_xm = tm.cloud_shadow_at(p1x - step, p1y, eff_frame, sky_id=1)
+                s_yp = tm.cloud_shadow_at(p1x, p1y + step, eff_frame, sky_id=1)
+                s_ym = tm.cloud_shadow_at(p1x, p1y - step, eff_frame, sky_id=1)
+                s_max = np.maximum.reduce([s0, s_xp, s_xm, s_yp, s_ym])
+                s_min = np.minimum.reduce([s0, s_xp, s_xm, s_yp, s_ym])
+                sh_edge = np.clip((s_max - s_min) * 2.4, 0.0, 1.0)
+            else:
+                sh_edge = np.zeros_like(p1x)
+
+            n1 = anchors["normal"][wld_ids[m_l1]]
+            sun1 = pal.SKIES[1]["sun_dir"]
+            sun1 = sun1 / np.linalg.norm(sun1)
+            nd1 = n1[:, 0] * sun1[0] + n1[:, 1] * sun1[1] + n1[:, 2] * sun1[2]
+            d_tier = np.minimum(np.abs(nd1 - 0.558), np.abs(nd1 - 0.602))
+            slope_edge = np.clip(1.0 - d_tier / 0.024, 0.0, 1.0)
+
+            bw1 = np.abs(bright_wave[wld_ids[m_l1]])
+            wave_edge = np.clip((bw1 - 0.30) / 0.40, 0.0, 1.0)
+            r_hol = np.sqrt((p1x + 0.45) ** 2 + p1y ** 2)
+            focal_edge = np.clip(1.0 - r_hol / 6.5, 0.0, 1.0)
+
+            w_edge_score[m_l1] = np.maximum.reduce([sh_edge, slope_edge, wave_edge * 0.85, focal_edge]).astype(np.float32)
+
+        min_w_px = params["grass_min_w_frac"] * H
+        max_w_px = params["grass_max_w_frac"] * H
+        c_mask_arg = char_mask if has_char else None
+        d_buf_arg = depth if has_char else None
+
+        petal_tex = brushes["petal"]
+
+        for k_i in range(len(wld_ids)):
+            idx = wld_ids[k_i]
+            t = int(typ[idx])
+            l_id = int(lod[idx])
+            z_d = float(zm[idx])
+            vis_a = float(wld_occ[k_i])
+            anc_id = int(anchors["id"][idx])
+            h_hash = ((anc_id * 2654435761) & 0xFFFF) / 65536.0
+
+            if eff_abstraction > 0.12 and t in (0, 1, 3):
+                # Item 1.3 "Wide & Few": At high speed aggressively thin fine detail so wide bold strokes dominate!
+                keep_p = abs_thin * (1.35 if l_id >= 3 else (0.78 if l_id == 1 else 0.36))
+                if h_hash > keep_p:
+                    continue
+
+            r_sz = float(anchors["rand_size"][idx])
+            world_w = float(anchors["width"][idx]) * r_sz
+            raw_px_w = (world_w * f_px / max(z_d, 0.14))
+
+            lod_alpha = 1.0
+            is_large_tier = (t == 2) or (t == 0 and l_id >= 3)
+            if t == 0:
+                if l_id == 0:
+                    if z_d > 9.8:
+                        continue
+                    if z_d > 6.0:
+                        lod_alpha = max(0.0, 1.0 - (z_d - 6.0) / 3.8)
+                elif l_id == 1:
+                    is_mid_edge = float(anchors["aux"][idx]) > 0.5
+                    if raw_px_w < 0.0055 * H:
+                        continue
+                    if raw_px_w < 0.0105 * H:
+                        lod_alpha *= (raw_px_w - 0.0055 * H) / (0.0050 * H)
+                    if not is_mid_edge:
+                        if z_d > 34.0:
+                            continue
+                        if z_d < 2.6 and down_amt < 0.35:
+                            lod_alpha *= np.clip((z_d - 1.1) / 1.5, 0.30, 1.0)
+                        elif z_d > 19.0:
+                            lod_alpha *= max(0.0, 1.0 - (z_d - 19.0) / 15.0)
+                    else:
+                        if z_d < 15.0 or z_d > 340.0:
+                            continue
+                        if z_d < 26.0:
+                            lod_alpha *= (z_d - 15.0) / 11.0
+                        elif z_d > 210.0:
+                            lod_alpha *= max(0.0, 1.0 - (z_d - 210.0) / 130.0)
+                    if z_d > 5.8:
+                        mid_t = min(1.0, (z_d - 5.8) / 4.2)
+                        far_t = float(np.clip((z_d - 14.0) / 10.0, 0.0, 1.0))
+                        base_floor = 0.44 * (1.0 - far_t) + 0.12 * far_t
+                        p_edge = base_floor + (1.0 - base_floor) * float(w_edge_score[k_i])
+                        p_keep = (1.0 - mid_t) * 1.0 + mid_t * p_edge
+                        if h_hash > p_keep:
+                            continue
+                elif l_id == 2:
+                    if z_d < 10.0:
+                        continue
+                    if z_d < 20.0:
+                        lod_alpha = (z_d - 10.0) / 10.0
+                elif l_id == 3:
+                    if z_d > 46.0:
+                        continue
+                    if z_d < 2.4 and down_amt < 0.35:
+                        lod_alpha *= np.clip((z_d - 0.9) / 1.5, 0.0, 1.0)
+                    elif z_d > 25.0:
+                        lod_alpha *= max(0.0, 1.0 - (z_d - 25.0) / 21.0)
+                elif l_id == 4:
+                    if z_d < 16.0:
+                        continue
+                    if z_d < 32.0:
+                        lod_alpha *= (z_d - 16.0) / 16.0
+            elif t == 2:
+                if z_d < 190.0:
+                    continue
+                if z_d < 310.0:
+                    lod_alpha *= (z_d - 190.0) / 120.0
+
+            if lod_alpha < 0.04:
+                continue
+
+            # Screen coords + Section 7.7 3-state breathing jitter
+            bx = float(anchors["breath_dx"][idx, b_state]) * b_pos_px
+            by = float(anchors["breath_dy"][idx, b_state]) * b_pos_px
+            x0 = float(sx0[idx]) + bx
+            y0 = float(sy0[idx]) + by
+            x1 = float(sx1[idx]) + bx
+            y1 = float(sy1[idx]) + by
+
+            if b_ang_rad > 0.0 and t in (0, 1, 3) and not is_large_tier:
+                ba = math.radians(float(anchors["breath_da"][idx, b_state])) * (params["breath_angle_deg"] / 2.0)
+                ca_b, sa_b = math.cos(ba), math.sin(ba)
+                rx_b, ry_b = x1 - x0, y1 - y0
+                x1 = x0 + rx_b * ca_b - ry_b * sa_b
+                y1 = y0 + rx_b * sa_b + ry_b * ca_b
+
+            # Wildflowers (type=3) — Section 7.3 Painterly Dry-Brush Petals + Item 1 Unified Camera Smear!
+            if t == 3:
+                size_mul = 0.68 + 0.70 * (((anc_id * 1103515245) & 0xFF) / 255.0)
+                rad_px = float(anchors["width"][idx]) * f_px / max(z_d, 0.25) * 1.15 * size_mul
+                if rad_px < 2.0:
+                    continue
+                rad_px = min(rad_px, 0.036 * H)
+                rc_f = float(anchors["rand_color"][idx])
+                fw = pal.apply_aerial_perspective(
+                    np.clip(flower_w * (0.97 + 0.03 * rc_f), 0.04, 0.94), z_d, sky, near_start=18.0, far_scale=175.0, max_fade=0.75
+                ).astype(np.float32)
+                fc = pal.apply_aerial_perspective(flower_c, z_d, sky, near_start=18.0, far_scale=175.0, max_fade=0.75).astype(np.float32)
+                # Urgent A2: Flowers NEVER draw separate directional tails; during high-speed camera moves
+                # they thin naturally & dissolve into Pass B2's unified frame brushwork!
+                if rad_px < 7.5:
+                    ang_f = float(anchors["rand_angle"][idx]) * 1.4
+                    slen = max(4.5, rad_px * 1.7)
+                    draw_curved_stroke(canvas, x0 - 0.5 * slen * math.cos(ang_f), y0 - 0.5 * slen * math.sin(ang_f),
+                                       x0 + 0.5 * slen * math.cos(ang_f), y0 + 0.5 * slen * math.sin(ang_f),
+                                       0.0, max(2.2, rad_px * 0.45), sweep_brushes[anc_id % len(sweep_brushes)],
+                                       fw, None, 0.86 * vis_a,
+                                       char_mask=c_mask_arg, stroke_z=z_d, depth_buf=d_buf_arg)
+                else:
+                    rng_f = np.random.default_rng(anc_id * 7919 + 17)
+                    n_pet = int(rng_f.choice([3, 4, 4, 5]))
+                    rot0 = float(rng_f.uniform(0.0, 2.0 * math.pi))
+                    tilt_y = float(rng_f.uniform(0.48, 0.96))
+                    tilt_ang = float(rng_f.uniform(0.0, math.pi))
+                    ct_f, st_f = math.cos(tilt_ang), math.sin(tilt_ang)
+                    for pk in range(n_pet):
+                        ang_p = rot0 + pk * (2.0 * math.pi / n_pet) + float(rng_f.uniform(-0.36, 0.36))
+                        plen = rad_px * float(rng_f.uniform(0.85, 1.32))
+                        pw = rad_px * float(rng_f.uniform(0.28, 0.44))
+                        lx = math.cos(ang_p) * plen
+                        ly = math.sin(ang_p) * plen * tilt_y
+                        px_tip = x0 + (lx * ct_f - ly * st_f)
+                        py_tip = y0 + (lx * st_f + ly * ct_f)
+                        px_root = x0 + 0.14 * (px_tip - x0)
+                        py_root = y0 + 0.14 * (py_tip - y0)
+                        p_col = np.clip(fw * float(rng_f.uniform(0.95, 1.03)), 0.04, 0.95)
+                        pb_tex = sweep_brushes[(anc_id + pk) % len(sweep_brushes)]
+                        draw_curved_stroke(canvas, px_root, py_root, px_tip, py_tip,
+                                           float(rng_f.uniform(-0.12, 0.12)) * plen, pw,
+                                           pb_tex, p_col, None, 0.90 * vis_a,
+                                           char_mask=c_mask_arg, stroke_z=z_d, depth_buf=d_buf_arg)
+                    # Tiny warm-ochre center dab (#E6D9A8)
+                    core_r = max(2.0, rad_px * 0.24)
+                    draw_stamp(canvas, x0, y0, core_r, core_r * tilt_y, tilt_ang,
+                               petal_tex[anc_id % len(petal_tex)], fc, alpha_scale=0.92 * vis_a)
+                continue
+
+            # Compute stroke width & length in screen pixels per Section 7.5 hierarchy!
+            px_w = raw_px_w
+
+            if is_large_tier:
+                px_w *= (1.15 + 0.45 * abstraction)
+                if t == 2:
+                    px_w = float(np.clip(px_w, 0.045 * H, 0.135 * H))
+                elif l_id == 4:
+                    px_w = float(np.clip(px_w, 0.044 * H, 0.150 * H))
+                else:
+                    px_w = float(np.clip(px_w, 0.032 * H, 0.115 * H))
+                dx_l, dy_l = x1 - x0, y1 - y0
+                cur_l = math.hypot(dx_l, dy_l)
+                min_large_l = px_w * 2.55
+                max_large_l = 0.42 * W
+                if cur_l < 1.5:
+                    dx_l, dy_l, cur_l = 1.0, 0.0, 1.0
+                target_l = float(np.clip(cur_l, min_large_l, max_large_l))
+                if abs(target_l - cur_l) > 0.5:
+                    cx_l, cy_l = 0.5 * (x0 + x1), 0.5 * (y0 + y1)
+                    ux_l, uy_l = dx_l / cur_l, dy_l / cur_l
+                    x0 = cx_l - 0.5 * target_l * ux_l
+                    y0 = cy_l - 0.5 * target_l * uy_l
+                    x1 = cx_l + 0.5 * target_l * ux_l
+                    y1 = cy_l + 0.5 * target_l * uy_l
+            elif t in (0, 1):
+                ov_boost = (1.0 + 0.65 * down_amt) if (t == 0 and l_id >= 1) else (1.0 + 0.30 * down_amt)
+                px_w *= params["grass_width_scale"] * ov_boost * (1.0 + 0.55 * abstraction)
+                is_mid_edge = (t == 0 and l_id == 1 and float(anchors["aux"][idx]) > 0.5)
+                if clip_up[idx]:
+                    # Keep clipped bottom-edge F6 grass tips slender & crisp (NEVER thick dark tree-trunk bars!)
+                    px_w = float(np.clip(px_w * 0.46, 0.006 * H, 0.019 * H))
+                else:
+                    l_sc = params["grass_length_scale"] * (1.18 if is_mid_edge else (1.12 if (down_amt > 0.4 and t == 0) else 1.0))
+                    x1 = x0 + (x1 - x0) * l_sc
+                    y1 = y0 + (y1 - y0) * l_sc
+
+                    if z_d < 0.75:
+                        dx_g, dy_g = x1 - x0, y1 - y0
+                        gl = math.hypot(dx_g, dy_g)
+                        max_near_l = (0.32 if z_d < 0.40 else 0.42) * H
+                        if gl > max_near_l:
+                            sc_g = max_near_l / gl
+                            x1 = x0 + dx_g * sc_g
+                            y1 = y0 + dy_g * sc_g
+                        px_w = float(np.clip(px_w, 0.010 * H, 0.052 * H))
+                    else:
+                        px_w = float(np.clip(px_w, min_w_px, max_w_px * (1.45 if (is_mid_edge or down_amt > 0.4) else 1.0)))
+            elif t in (4, 5):
+                px_w = float(np.clip(px_w, 0.008 * H, 0.048 * H))
+
+            hw = 0.5 * px_w
+
+            # Compute stroke color: Section 3 palette + Section 7.8.3 Paired Bright-Front / Dark-Back Waves + Cloud Shadow!
+            tier = int(anchors["color_tier"][idx])
+            rc = float(anchors["rand_color"][idx])
+            sh_v = float(w_sh[k_i]) * params["cloud_shadow_strength"]
+            wt = float(bright_wave[idx]) * params["wave_bright_strength"]  # signed in [-1, +1]!
+
+            if t in (0, 1):
+                base_c = g_tiers[tier].copy()
+                if wind_state == "aftermath" and t == 0:
+                    # Gentle expanding concentric bright-front / dark-back rings around hollows!
+                    if wt >= 0.0:
+                        base_c = g_tiers[1] * (1.0 - min(1.0, wt * 1.15)) + g_tiers[2] * min(1.0, wt * 1.15)
+                    else:
+                        dk = min(0.36, -wt * 0.34) if (down_amt > 0.45 and l_id == 0) else min(1.0, -wt * 0.75)
+                        base_c = g_tiers[1] * (1.0 - dk) + g_tiers[0] * dk
+                elif wind_state == "gale" and t == 0:
+                    # Section 7.8.3: Pressed-down front steps +1 tier BRIGHT, rebounding wake steps -1 tier DARK!
+                    if wt > 0.05:
+                        up_t = min(1.0, wt)
+                        tgt_up = g_tiers[2] if tier >= 1 else g_tiers[1]
+                        base_c = base_c * (1.0 - 0.85 * up_t) + tgt_up * (0.85 * up_t)
+                    elif wt < -0.05:
+                        dn_t = min(1.0, -wt)
+                        tgt_dn = g_tiers[1] if tier >= 2 else g_tiers[0]
+                        base_c = base_c * (1.0 - 0.82 * dn_t) + tgt_dn * (0.82 * dn_t)
+                    elif tier >= 2:
+                        # Subtle sunlit-to-mid resting harmony on flat bright slope so wave crests pop!
+                        base_c = g_tiers[2] * 0.65 + g_tiers[1] * 0.35
+
+                # Rev02 Self-Review Concave Hollow Readability Fix:
+                # Smooth sunlit flattened golden-green interior bed (aux < -0.75) + crisp SW concave inner-wall
+                # shadow crescent (-0.75 <= aux < -0.1) + NE sunlit lip (aux > 0.5) — NEVER dark thorny bushes!
+                if t == 1:
+                    h_aux = float(anchors["aux"][idx])
+                    hc = params["hollow_contrast"]
+                    if h_aux < -0.75:
+                        # Sunlit flattened golden-green combed grass bed (brighter than shadow crescent!)
+                        base_c = g_tiers[2] * 0.74 + g_tiers[1] * 0.26
+                    elif h_aux < -0.10:
+                        # Soft organic SW concave inner-wall shadow crescent (natural pressed grass depression, NOT stark bracket!)
+                        base_c = g_tiers[0] * (0.42 + 0.14 * hc) + g_tiers[1] * (0.58 - 0.14 * hc)
+                    elif h_aux > 0.50:
+                        # NE sunlit catching lip & central grass divider ridge
+                        base_c = g_tiers[2] * 0.94 + g_tiers[1] * 0.06
+                    else:
+                        base_c = g_tiers[1] * 0.55 + g_tiers[2] * 0.45
+
+                # Cloud shadow stacks INDEPENDENTLY stepping DOWN 1 palette tier toward moonlit blue (Section 7.8.3)!
+                if sh_v > 0.02:
+                    if tier >= 2 or (wind_state == "aftermath" and wt > 0.35):
+                        sh_target = pal.grass_color_for_sky(pal.GRASS_MID * 0.90 + pal.MOON_BLUE * 0.10, sky)
+                    elif tier == 1:
+                        sh_target = pal.grass_color_for_sky(pal.GRASS_DARK * 0.84 + pal.MOON_BLUE * 0.16, sky)
+                    else:
+                        sh_target = pal.grass_color_for_sky(pal.GRASS_DARK * 0.72 + pal.MOON_BLUE * 0.28, sky)
+                    base_c = base_c * (1.0 - sh_v) + sh_target * sh_v
+
+                j_amt = rc * (0.68 if l_id == 3 else (0.52 if l_id == 4 else 0.95))
+                base_c = pal.jitter_green_yellow_only(base_c, np.float32(j_amt))
+                if is_large_tier:
+                    col0 = pal.apply_aerial_perspective(base_c * 0.96, z_d, sky, near_start=50.0, far_scale=950.0, max_fade=0.975)
+                    col1 = pal.apply_aerial_perspective(np.clip(base_c * 1.04, 0.03, 0.96), z_d, sky, near_start=50.0, far_scale=950.0, max_fade=0.975) if l_id == 3 else None
+                else:
+                    if clip_up[idx] and sa == 1 and sbl < 0.4:
+                        # Subtle yellow-warmth bias on sunlit grass rim against blue Sky 1 prevents alpha-blend cyan!
+                        base_c = np.clip(base_c * np.array([1.06, 1.01, 0.78], dtype=np.float32), 0.04, 0.95)
+                    col0 = pal.apply_aerial_perspective(base_c * 0.92, z_d, sky, near_start=45.0, far_scale=950.0, max_fade=0.96)
+                    col1 = pal.apply_aerial_perspective(np.clip(base_c * 1.07, 0.03, 0.96), z_d, sky, near_start=45.0, far_scale=950.0, max_fade=0.96)
+            elif t == 2:
+                # Far ground synced with exact same Section 7.8.3 bright-front / dark-back wind wave map!
+                base_c = g_tiers[tier].copy()
+                if wind_state == "gale":
+                    if wt > 0.05:
+                        up_t = min(1.0, wt * 0.75)
+                        base_c = base_c * (1.0 - up_t) + g_tiers[2] * up_t
+                    elif wt < -0.05:
+                        dn_t = min(1.0, -wt * 0.65)
+                        tgt_dn = g_tiers[1] if tier >= 2 else g_tiers[0]
+                        base_c = base_c * (1.0 - dn_t) + tgt_dn * dn_t
+                if sh_v > 0.02:
+                    sh_target = pal.grass_color_for_sky(pal.GRASS_MID * 0.90 + pal.MOON_BLUE * 0.10, sky) if tier >= 2 else pal.grass_color_for_sky(pal.GRASS_DARK * 0.84 + pal.MOON_BLUE * 0.16, sky)
+                    base_c = base_c * (1.0 - sh_v) + sh_target * sh_v
+                base_c = pal.jitter_green_yellow_only(base_c, np.float32(rc * 0.45))
+                col0 = pal.apply_aerial_perspective(base_c, z_d, sky, near_start=55.0, far_scale=950.0, max_fade=0.985)
+                col1 = None
+            elif t == 4:
+                col0 = pal.apply_aerial_perspective(trunk_col * (1.0 + 0.03 * rc), z_d, sky, near_start=40.0, far_scale=520.0, max_fade=0.65)
+                col1 = None
+            else:  # t == 5 canopy
+                base_c = pal.jitter_green_yellow_only(c_tiers[tier], np.float32(rc))
+                col0 = pal.apply_aerial_perspective(base_c, z_d, sky, near_start=40.0, far_scale=520.0, max_fade=0.65)
+                col1 = None
+
+            # Pick brush family, val_mod pigment ridges & bend curvature
+            b_idx = int(anchors["brush_id"][idx]) % len(sweep_brushes)
+            is_h_flat = (t == 1)
+            use_flat = is_large_tier or (t == 5) or is_h_flat or (t == 0 and l_id == 2) or (down_amt > 0.45 and t == 0 and l_id == 1)
+            if use_flat:
+                b_tex = flat_brushes[b_idx]
+                v_tex = flat_vals[b_idx] if flat_vals is not None else None
+                v_str = 0.068 if is_large_tier else 0.048
+            else:
+                b_tex = sweep_brushes[b_idx]
+                v_tex = sweep_vals[b_idx] if sweep_vals is not None else None
+                v_str = 0.045
+
+            L_nat = math.hypot(x1 - x0, y1 - y0)
+            if is_large_tier:
+                sag = float(anchors["bend"][idx]) * 0.36 * L_nat
+            elif t == 5 or is_h_flat or (down_amt > 0.45 and t == 0):
+                sag = float(anchors["rand_angle"][idx]) * 0.042 * L_nat
+            else:
+                sag = (0.11 if t == 0 else 0.06) * L_nat * (1.0 if (x1 >= x0) else -1.0)
+
+            # ==========================================================
+            # REV02 ITEM 1 (chorus1_revision_01_004.md): UNIFIED CAMERA MOTION ONLY
+            # - ONLY camera motion creates smears (ZERO wind smear trails!)
+            # - Direction from low-frequency 4-DOF rigid screen camera field (eval_camera_field_at)
+            # - Tail length strictly <= min(4% W, 1/3 object screen size), short straight broad_drag (>=72% width!)
+            # - High speed -> "wide & few" abstraction, NEVER long thin hairs or needles!
+            # ==========================================================
+            alp = (0.96 if clip_up[idx] else (0.91 if is_large_tier else params["grass_alpha"])) * vis_a * lod_alpha
+            if info_24 is not None:
+                is_east_dissolve = bool(info.get("dissolve_east", False))
+            else:
+                is_east_dissolve = (
+                    (shot == "F1" and float(info.get("local_beat", 0.0)) >= 7.2)
+                    or (info.get("special_mode") == "f4_dissolve")
+                )
+
+            m_low = 0.014 if wind_state == "aftermath" else params["motion_thresh_low"]
+            m_high = max(params["motion_thresh_high"], m_low + 0.032)
+            use_motion = (params["enable_motion_stretch"] and spd_g_w > m_low) or (eff_abstraction > 0.10)
+
+            if use_motion:
+                m_frac = float(np.clip((spd_g_w - m_low) / (m_high - m_low), 0.0, 1.0))
+                m_frac = max(m_frac, eff_abstraction)
+                head_x = 0.5 * (x0 + x1)
+                head_y = 0.5 * (y0 + y1)
+
+                if is_east_dissolve and eff_abstraction > 0.12:
+                    ux_m, uy_m = float(wind_2d[0]), float(wind_2d[1])
+                    loc_px = eff_abstraction * max_tail_px
+                else:
+                    ux_m, uy_m, loc_px = eval_camera_field_at(head_x, head_y, m_prof, W, H, is_sky=False)
+
+                if loc_px > 1.2 or (is_east_dissolve and eff_abstraction > 0.12):
+                    if L_nat > 1.0:
+                        ux_n, uy_n = (x1 - x0) / L_nat, (y1 - y0) / L_nat
+                    else:
+                        ux_n, uy_n = ux_m, uy_m
+                    if ux_n * ux_m + uy_n * uy_m < 0.0:
+                        ux_n, uy_n = -ux_n, -uy_n
+                    bx_dir = ux_n * (1.0 - m_frac) + ux_m * m_frac
+                    by_dir = uy_n * (1.0 - m_frac) + uy_m * m_frac
+                    b_norm = math.hypot(bx_dir, by_dir) + 1e-5
+                    bx_dir /= b_norm
+                    by_dir /= b_norm
+
+                    # Item 1.3 HARD CAP: tail <= 4% W AND <= 1/3 object screen size!
+                    obj_sz = max(L_nat, px_w, 0.035 * W if eff_abstraction > 0.35 else 0.0)
+                    tail_cap = min(max_tail_px, max(4.0, obj_sz * max_obj_frac))
+                    raw_tail = loc_px * params["motion_tail_gain"] + eff_abstraction * max_tail_px * 0.85
+                    tail_len = min(tail_cap, raw_tail)
+                    total_len = L_nat + tail_len
+
+                    x0 = head_x - 0.35 * L_nat * bx_dir
+                    y0 = head_y - 0.35 * L_nat * by_dir
+                    x1 = x0 + total_len * bx_dir
+                    y1 = y0 + total_len * by_dir
+
+                    if spd_g_w > params["motion_drag_blend_speed"] or eff_abstraction > 0.28:
+                        # Rev02_001 Item 2: Anti-mosaic high-speed strokes!
+                        use_bd_m = ((anc_id % 3) != 0)
+                        b_tex = broad_drag[b_idx] if use_bd_m else flat_brushes[b_idx]
+                        v_tex = (broad_drag_vals[b_idx] if broad_drag_vals is not None else None) if use_bd_m else (flat_vals[b_idx] if flat_vals is not None else None)
+                        col1 = None
+                        ang_j = (h_hash - 0.5) * 0.155
+                        ca_j, sa_j = math.cos(ang_j), math.sin(ang_j)
+                        jbx = bx_dir * ca_j - by_dir * sa_j
+                        jby = bx_dir * sa_j + by_dir * ca_j
+                        x0 = head_x - 0.35 * L_nat * jbx
+                        y0 = head_y - 0.35 * L_nat * jby
+                        x1 = x0 + total_len * jbx
+                        y1 = y0 + total_len * jby
+                        sag = (h_hash - 0.5) * 0.095 * total_len
+                        hw_tier_cap = (0.042 if is_large_tier else 0.028) * H
+                        hw = min(max(hw * (1.0 + 0.52 * m_frac), 0.010 * H), hw_tier_cap, max(0.010 * H, 0.165 * total_len))
+
+            # Keep ALL ground strokes strictly behind char_mask (except during F1 high-speed skim where tiny distant Amy blends naturally!)
+            protect_char_now = not (shot == "F1" and eff_abstraction > 0.32 and not is_east_dissolve)
+            draw_curved_stroke(canvas, x0, y0, x1, y1, sag, hw, b_tex,
+                               col0.astype(np.float32),
+                               col1.astype(np.float32) if col1 is not None else None,
+                               alp, val_mod_tex=v_tex, val_strength=v_str,
+                               char_mask=(c_mask_arg if protect_char_now else None), stroke_z=z_d,
+                               depth_buf=(d_buf_arg if protect_char_now else None),
+                               force_behind_char=protect_char_now)
+
+    # ==================================================================
+    # PASS B1.5: HAND-PAINTED CEL CHARACTER PASS (Rev02_001 Items 1 & 6!)
+    # ==================================================================
+    if has_char:
+        _paint_cel_character_pass(
+            canvas, base_rgb, char_mask, brushes, sky, shot, info, frame_idx, b_state, b_pos_px,
+            cam_pos=cam_pos, cam_R=cam_R, focal_mm=focal_mm, sensor_w_mm=sensor_w_mm, override_info=override_info,
+            eff_abstraction=eff_abstraction,
+        )
+
+    # ==================================================================
+    # PASS B2: "WIDE & FEW" HIGH-SPEED ABSTRACTION / EASTWARD DISSOLVE
+    # Organic curved gouache / broad_drag strokes (short <= 4% W, slender <= 0.16 L)
+    # Strictly preserves horizon line & large readable masses with ZERO mosaic blocks!
+    # ==================================================================
+    if info_24 is not None:
+        is_east_dissolve_frame = bool(info.get("dissolve_east", False))
+    else:
+        is_east_dissolve_frame = (
+            (shot == "F1" and float(info.get("local_beat", 0.0)) >= 7.2)
+            or (info.get("special_mode") == "f4_dissolve")
+        )
+    if eff_abstraction > 0.25 and not is_f2_roll and shot in ("F1", "F4"):
+        abs_k = float(np.clip((eff_abstraction - 0.25) / 0.65, 0.0, 1.0))
+        # Genuine eastward brushstroke dissolve ("抽象度溶解") sweeps bold wind-blown strokes across whole frame!
+        n_abs = int(round((460 if is_east_dissolve_frame else 125) * abs_k))
+        rng_a = np.random.default_rng(701001 + int(info.get("content_f12", frame_idx)) * 97)
+        snap = canvas.copy()
+        c_mask_b2 = char_mask if (has_char and not is_east_dissolve_frame) else None
+        d_buf_b2 = depth if (has_char and not is_east_dissolve_frame) else None
+        for ai in range(n_abs):
+            cx_a = float(rng_a.uniform(0.02 * W, 0.98 * W))
+            cy_a = float(rng_a.uniform(0.03 * H, 0.97 * H))
+            ix_a = int(np.clip(round(cx_a), 0, W - 1))
+            iy_a = int(np.clip(round(cy_a), 0, H - 1))
+            if has_char and (not is_east_dissolve_frame) and char_mask[iy_a, ix_a]:
+                continue
+            on_sky = bool(is_sky_pix[iy_a, ix_a])
+            if is_east_dissolve_frame:
+                ux_a, uy_a = float(wind_2d[0]), float(wind_2d[1])
+            else:
+                ux_a, uy_a, loc_a = eval_camera_field_at(cx_a, cy_a, m_prof, W, H, is_sky=on_sky)
+                if loc_a < 1.2:
+                    continue
+            L_a = float(rng_a.uniform(0.032, 0.040) if not is_east_dissolve_frame else rng_a.uniform(0.065, 0.135)) * W
+            hw_a = min(0.18 * L_a, float(rng_a.uniform(0.010, 0.017 if not on_sky else 0.022)) * H * (0.95 + 0.55 * abs_k))
+            ang_ja = float(rng_a.uniform(-0.08, 0.08))
+            cja, sja = math.cos(ang_ja), math.sin(ang_ja)
+            ux_j, uy_j = ux_a * cja - uy_a * sja, ux_a * sja + uy_a * cja
+            ex0, ey0 = cx_a - 0.35 * L_a * ux_j, cy_a - 0.35 * L_a * uy_j
+            ex1, ey1 = cx_a + 0.65 * L_a * ux_j, cy_a + 0.65 * L_a * uy_j
+            ix0 = int(np.clip(round(ex0), 0, W - 1))
+            iy0 = int(np.clip(round(ey0), 0, H - 1))
+            ix1 = int(np.clip(round(ex1), 0, W - 1))
+            iy1 = int(np.clip(round(ey1), 0, H - 1))
+            if (not is_east_dissolve_frame) and (bool(is_sky_pix[iy0, ix0]) != on_sky or bool(is_sky_pix[iy1, ix1]) != on_sky):
+                continue
+            col_a = snap[iy_a, ix_a].copy()
+            col_a = np.clip(col_a * float(rng_a.uniform(0.95, 1.05)), 0.04, 0.95)
+            b_pick = ai % len(broad_drag)
+            use_bd = (ai % 2 == 0)
+            b_tex_a = broad_drag[b_pick] if use_bd else flat_brushes[b_pick]
+            v_tex_a = (broad_drag_vals[b_pick] if broad_drag_vals is not None else None) if use_bd else (flat_vals[b_pick] if flat_vals is not None else None)
+            alp_a = (0.92 if is_east_dissolve_frame else (0.80 if use_bd else 0.72)) * (0.60 + 0.40 * abs_k)
+            sag_a = float(rng_a.uniform(-0.065, 0.065)) * L_a
+            draw_curved_stroke(canvas, ex0, ey0, ex1, ey1, sag_a, hw_a, b_tex_a, col_a, None, alp_a,
+                               val_mod_tex=v_tex_a, val_strength=0.055,
+                               char_mask=c_mask_b2, stroke_z=999.0, depth_buf=d_buf_b2,
+                               force_behind_char=(not is_east_dissolve_frame))
+
+    # ==================================================================
+    # PASS B3: DEDICATED REV02 / REV03 FOREGROUND ART LAYERS
+    # ==================================================================
+    if override_info is None and shot == "F3" and info.get("special_mode") == "f3b_hat_hold":
+        draw_f3b_hat_and_skirt(
+            canvas, W, H, cam_pos, cam_R, focal_mm, sensor_w_mm,
+            sky, brushes, float(info.get("local_beat", 2.0)), b_state, b_pos_px,
+            project_points, draw_curved_stroke, draw_stamp,
+        )
+
+    if use_upward_frame_grass:
+        f2_roll_deg = 0.0
+        if shot == "F2":
+            if info.get("special_mode") == "f2_roll_accel":
+                u_f2 = float(info.get("local_f24", 0)) / max(float(info.get("shot_len_24", 44)) - 1.0, 1.0)
+                f2_roll_deg = 120.0 * (0.45 * u_f2 + 0.55 * u_f2 * u_f2)
+            else:
+                b_f2 = float(info.get("local_beat", 0.0))
+                if b_f2 <= 3.0:
+                    f2_roll_deg = 30.0 * (b_f2 / 3.0)
+                else:
+                    t_f2 = float(np.clip((b_f2 - 3.0) / 1.0, 0.0, 1.0))
+                    f2_roll_deg = 30.0 + 90.0 * (t_f2 ** 1.85)
+        draw_upward_framing_grass(
+            canvas, W, H, sky, brushes, int(info.get("content_f12", frame_idx)), shot,
+            roll_deg=f2_roll_deg, cam_field=m_prof, abstraction=eff_abstraction,
+            b_state=b_state, b_pos_px=b_pos_px, sample_bilinear_fn=_sample_bilinear,
+        )
+
+    if use_f6_bottom_fringe:
+        pitch_deg_f6 = math.degrees(math.asin(float(np.clip(-cam_R[2, 2], -1.0, 1.0))))
+        draw_f6_bottom_grass_fringe(
+            canvas, W, H, sky, brushes, pitch_deg_f6,
+            b_state=b_state, b_pos_px=b_pos_px, sample_bilinear_fn=_sample_bilinear,
+        )
+
+    # ==================================================================
+    # PASS C: FLOATING PETALS & BRIGHT MATTE ULTRAMARINE INK DROPS
+    # ==================================================================
+    is_macro_frame = info.get("special_mode") in ("f5_petal_macro", "f6_ink_macro")
+    if params["enable_floaters"] and override_info is None:
+        floaters = floaters_24 if floaters_24 is not None else get_floaters_for_frame(frame_idx)
+        if floaters:
+            f_records = []
+            for fl in floaters:
+                pc = fl["pos_curr"][None, :]
+                pp = fl["pos_prev"][None, :]
+                fx, fy, fz, _ = project_points(pc, cam_pos, cam_R, focal_mm, sensor_w_mm, W, H)
+                if fz[0] < 0.06:
+                    continue
+                if fx[0] < -0.25 * W or fx[0] > 1.25 * W or fy[0] < -0.25 * H or fy[0] > 1.25 * H:
+                    continue
+                ix = int(np.clip(round(float(fx[0])), 0, W - 1))
+                iy = int(np.clip(round(float(fy[0])), 0, H - 1))
+                if not fl.get("is_macro", False) and float(fz[0]) > float(depth[iy, ix]) + 0.25:
+                    continue
+
+                # Own world velocity projected through CURRENT camera (for static-cam single-stroke elongation direction!)
+                px_f, py_f, pz_f, _ = project_points(pp, cam_pos, cam_R, focal_mm, sensor_w_mm, W, H)
+                dvx = float(fx[0] - px_f[0]) if pz_f[0] > 0.05 else 0.0
+                dvy = float(fy[0] - py_f[0]) if pz_f[0] > 0.05 else 0.0
+                vboost = float(fl.get("vel_boost", 1.0))
+                dvx *= vboost
+                dvy *= vboost
+                f_records.append((float(fz[0]), fl, float(fx[0]), float(fy[0]), dvx, dvy))
+
+            f_records.sort(key=lambda r: -r[0])
+
+            # Item 16.1: Bright Matte Ultramarine Ink Drops in Night Sky (smooth blend from day/dusk -> night!)
+            night_k = float(np.clip((float(sky["ambient_mix"]) - 0.32) / 0.48, 0.0, 1.0))
+            if sa >= 4:
+                night_k = 1.0
+            day_body = pal.MOON_BLUE.astype(np.float32)
+            day_rim = (pal.MOON_BLUE * 0.65).astype(np.float32)
+            ink_body = (day_body * (1.0 - night_k) + pal.INK_NIGHT_CORE * night_k).astype(np.float32)
+            ink_rim = (day_rim * (1.0 - night_k) + pal.INK_NIGHT_RIM * night_k).astype(np.float32)
+            ink_fade_max = 0.14 if night_k > 0.5 else 0.36
+
+            pet_col = (pal.FLOWER_WHITE * (1.0 - 0.26 * sky["ambient_mix"]) + sky["cloud_light"] * (0.26 * sky["ambient_mix"])).astype(np.float32)
+            pet_shad = (pal.FLOWER_CORE * (1.0 - 0.32 * sky["ambient_mix"]) + sky["cloud_dark"] * (0.32 * sky["ambient_mix"])).astype(np.float32)
+
+            ink_vars = brushes.get("ink_var", None)
+            pet_vars = brushes.get("petal_var", None)
+            has_ink_streak = ("ink_streak_alpha" in brushes)
+
+            # Item 1.5 & Urgent B2/B3: Wire motion_cam_still_w_frac AND motion_particle_max_diam_mul explicitly!
+            still_thresh = float(params.get("motion_cam_still_w_frac", 0.005))
+            p_max_diam = float(params.get("motion_particle_max_diam_mul", 2.0))
+            if info.get("special_mode") == "f6_freeze":
+                still_w = 1.0
+            else:
+                # Smooth ease-out transition as camera slows toward stop (prevents sudden dot->streak pop on F6a C5->C6!)
+                still_w = float(1.0 - tm.smoothstep(still_thresh * 0.50, still_thresh * 2.60, cam_spd_w))
+
+            for fz, fl, fx, fy, dvx, dvy in f_records:
+                fid_h = int(fl["id"])
+                rng_fl = np.random.default_rng(fid_h + b_state * 997)
+                if params["enable_breathing"]:
+                    fx += float(rng_fl.uniform(-1.0, 1.0)) * b_pos_px * 1.15
+                    fy += float(rng_fl.uniform(-1.0, 1.0)) * b_pos_px * 1.15
+
+                is_mac = bool(fl.get("is_macro", False))
+                rad_px = float(fl["size_m"]) * f_px / max(fz, 0.08)
+                if is_mac:
+                    rad_px = float(np.clip(rad_px, 0.10 * H, 0.26 * H))
+                else:
+                    # Rev02_001 Items 3 & 8: 2.4px floor gives >= 6x near/far F6 ratio; 0.046*H ceiling stops blurry giant bulbs on F5a!
+                    rad_px = float(np.clip(rad_px, 2.4, 0.046 * H))
+
+                bi = int(fl["brush_id"]) % 10
+                vel_px = math.hypot(dvx, dvy)
+
+                if fl["kind"] == "ink":
+                    c_b = pal.apply_aerial_perspective(ink_body, fz, sky, near_start=12.0, far_scale=65.0, max_fade=ink_fade_max).astype(np.float32)
+                    c_r = pal.apply_aerial_perspective(ink_rim, fz, sky, near_start=12.0, far_scale=65.0, max_fade=ink_fade_max).astype(np.float32)
+                    if (still_w >= 0.45 and vel_px > 1.4 and not is_mac and shot != "F3" and has_ink_streak):
+                        # Rev02_001 Item 8: Sharp opaque gouache head -> dry-brush 飞白 tail <= 1.85x diameter (ZERO lantern/jellyfish!)
+                        ux_b, uy_b = -dvx / (vel_px + 1e-5), -dvy / (vel_px + 1e-5)
+                        ang_s = math.atan2(uy_b, ux_b)
+                        rx_cap = rad_px * min(p_max_diam, 1.85) * 0.88
+                        rx_s = min(rx_cap, rad_px * 1.16 + vel_px * 0.34 * still_w)
+                        ry_s = rad_px * 1.04
+                        cx_s = fx + 0.44 * rx_s * ux_b
+                        cy_s = fy + 0.44 * rx_s * uy_b
+                        sv_t = brushes["ink_streak_var"][bi] if "ink_streak_var" in brushes else None
+                        draw_stamp(canvas, cx_s, cy_s, rx_s, ry_s, ang_s,
+                                   brushes["ink_streak_alpha"][bi], c_b,
+                                   edge_tex=brushes["ink_streak_edge"][bi], col_edge=c_r, alpha_scale=0.99,
+                                   val_tex=sv_t, val_strength=0.28)
+                    else:
+                        # Camera moving (e.g. F6a active tilt-up) or macro -> crisp matte ultramarine droplet (ZERO jellyfish tails!)
+                        rx_d, ry_d, ang_d = rad_px, rad_px, fl["rot_rad"]
+                        if not is_mac and cam_spd_w > 0.015 and params["enable_motion_stretch"]:
+                            cu, cv, cloc = eval_camera_field_at(fx, fy, m_prof, W, H, is_sky=False)
+                            if cloc > 2.0:
+                                extra = min(max_tail_px * 0.5, rad_px * max_obj_frac * 0.72, cloc * 0.14)
+                                rx_d = rad_px + extra
+                                ry_d = rad_px * 0.94
+                                ang_d = math.atan2(cv, cu)
+                        v_t = ink_vars[bi] if ink_vars is not None else None
+                        draw_stamp(canvas, fx, fy, rx_d, ry_d, ang_d,
+                                   brushes["ink_alpha"][bi], c_b,
+                                   edge_tex=brushes["ink_edge"][bi], col_edge=c_r, alpha_scale=0.99,
+                                   val_tex=v_t, val_strength=(0.44 if is_mac else 0.28))
+                else:
+                    v_t = pet_vars[bi] if pet_vars is not None else None
+                    rx_p = rad_px * 1.42
+                    ry_p = rad_px * 0.78
+                    ang_p = fl["rot_rad"]
+                    if still_w >= 0.45 and vel_px > 2.2 and not is_mac and shot != "F3":
+                        rx_p = min(rad_px * p_max_diam * 0.92, rx_p + vel_px * 0.26 * still_w)
+                        ang_p = math.atan2(-dvy, -dvx)
+                    draw_stamp(canvas, fx, fy, rx_p, ry_p, ang_p,
+                               brushes["petal"][bi], pet_col,
+                               edge_tex=None, col_edge=pet_shad, alpha_scale=0.96,
+                               val_tex=v_t, val_strength=(0.30 if is_mac else 0.14))
+
+    # ==================================================================
+    # PASS D: FINISHING LAYER (Paper texture + Unified Film Look, Section 7.2 #7)
+    # ==================================================================
+    paper = get_paper_texture(H, W, state=b_state if params["enable_breathing"] else 0)
+    p_str = params["paper_strength"] * (1.75 if is_macro_frame else 1.0)
+    canvas = canvas * (1.0 + p_str * paper[..., None])
+    canvas = canvas * (1.0 - 0.015) + pal.PAPER_COLOR[None, None, :] * 0.015
+
+    lift = params["shadow_lift_blue"]
+    moon_tint = (pal.MOON_BLUE * 0.38)[None, None, :]
+    dark_w = np.clip(1.0 - np.max(canvas, axis=2, keepdims=True) * 2.2, 0.0, 1.0)
+    canvas = canvas + dark_w * moon_tint * lift
+
+    cap = params["highlight_cap"]
+    canvas = np.where(canvas > 0.88, 0.88 + (cap - 0.88) * np.tanh((canvas - 0.88) / max(cap - 0.88, 0.04)), canvas)
+
+    if params["film_grain_strength"] > 0.0:
+        rng_g = np.random.default_rng(100003 + frame_idx * 7919)
+        grain = rng_g.normal(0.0, params["film_grain_strength"], (H, W, 1)).astype(np.float32)
+        canvas = canvas + grain
+
+    canvas = np.clip(canvas, 0.035, 0.965)
+    # Micro-guard: softly neutralize stray 1px anti-aliased cyan/teal fringes (olive grass tips over azure sky)
+    _r, _g, _b = canvas[..., 0], canvas[..., 1], canvas[..., 2]
+    _cmax = np.maximum(np.maximum(_r, _g), _b)
+    _cmin = np.minimum(np.minimum(_r, _g), _b)
+    _del = _cmax - _cmin
+    _sat = np.where(_cmax > 1e-6, _del / (_cmax + 1e-6), 0.0)
+    _cyan_aa = (_sat > 0.15) & (_g >= _r) & (_b >= _r) & (_g > _r + 0.04) & (_b > _r + 0.04)
+    if np.any(_cyan_aa):
+        _lum = (0.299 * _r + 0.587 * _g + 0.114 * _b)[..., None]
+        canvas[_cyan_aa] = canvas[_cyan_aa] * 0.52 + _lum[_cyan_aa] * 0.48
+    audit = pal.check_forbidden_colors(canvas)
+
+    img_u8 = np.clip(np.rint(canvas * 255.0), 0, 255).astype(np.uint8)
+    if out_png:
+        os.makedirs(os.path.dirname(out_png), exist_ok=True)
+        Image.fromarray(img_u8).save(out_png)
+    return img_u8, audit

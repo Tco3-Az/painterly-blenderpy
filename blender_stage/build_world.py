@@ -1,0 +1,1200 @@
+"""Stage 1: Build world.blend (seamless 3-ring terrain, shallow hollows, 14.5m lone tree, western sea sheet,
+orientation empty, F1-F6 camera), synced stepped 3-tier + cloud-shadow Cycles shaders,
+generate world-fixed stroke anchors (world_anchors.npz), and render all Stage 1 check screenshots.
+Run via: blender --background --python blender_stage/build_world.py
+"""
+import os
+import sys
+import math
+import time
+import numpy as np
+import bpy
+import bmesh
+from mathutils import Vector, Matrix
+
+ROOT = "/home/antigravity/chorus1_experiment"
+sys.path.insert(0, os.path.join(ROOT, "blender_stage"))
+sys.path.insert(0, os.path.join(ROOT, "painter_stage"))
+
+import terrain_math as tm
+import palette as pal
+
+
+def clear_scene():
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    scene = bpy.context.scene
+    scene.unit_settings.system = 'METRIC'
+    scene.unit_settings.scale_length = 1.0
+    scene.render.fps = int(tm.FPS)
+    scene.render.fps_base = 1.0
+    scene.frame_start = 0
+    scene.frame_end = tm.TOTAL_FRAMES - 1
+
+
+def add_orientation_marker():
+    """Section 6.1: Non-rendering orientation marker documenting North (+Y) and Wind (+X)."""
+    emp = bpy.data.objects.new("Orientation_North_PosY_Wind_PosX", None)
+    emp.empty_display_type = 'ARROWS'
+    emp.empty_display_size = 3.0
+    emp.location = (0.0, 0.0, 1.5)
+    emp.hide_render = True
+    bpy.context.collection.objects.link(emp)
+
+
+def build_terrain_mesh():
+    """Seamless radial-grid terrain mesh from 0m to 4600m with smooth C-inf radial spacing (ZERO ring seams!)."""
+    cx, cy = -0.45, 0.0
+    # Smooth exponential radial spacing from 0.06m to 4600m so mesh density transitions seamlessly everywhere!
+    # Combine gentle linear inside hollow (<2.2m) + continuous geomspace from 2.3m to 4600m
+    r_inner = np.linspace(0.06, 2.2, 28)
+    r_outer = np.geomspace(2.35, 4600.0, 118)
+    radii = np.concatenate([r_inner, r_outer])
+    n_ang = 180
+    angles = np.linspace(0.0, 2.0 * math.pi, n_ang, endpoint=False)
+
+    mesh = bpy.data.meshes.new("Meadow_Terrain_Mesh")
+    bm = bmesh.new()
+
+    z_c = float(tm.terrain_height(cx, cy))
+    v_center = bm.verts.new((cx, cy, z_c))
+
+    rings = []
+    for r in radii:
+        xs = cx + r * np.cos(angles)
+        ys = cy + r * np.sin(angles)
+        zs = tm.terrain_height(xs, ys)
+        ring_v = [bm.verts.new((float(xs[i]), float(ys[i]), float(zs[i]))) for i in range(n_ang)]
+        rings.append(ring_v)
+
+    r0 = rings[0]
+    for i in range(n_ang):
+        bm.faces.new((v_center, r0[i], r0[(i + 1) % n_ang]))
+
+    for ri in range(len(rings) - 1):
+        ra = rings[ri]
+        rb = rings[ri + 1]
+        for i in range(n_ang):
+            j = (i + 1) % n_ang
+            bm.faces.new((ra[i], rb[i], rb[j], ra[j]))
+
+    bm.to_mesh(mesh)
+    bm.free()
+
+    mesh.polygons.foreach_set("use_smooth", [True] * len(mesh.polygons))
+    mesh.update()
+
+    obj = bpy.data.objects.new("Meadow_Terrain", mesh)
+    obj.pass_index = 1
+    bpy.context.collection.objects.link(obj)
+    return obj
+
+
+def build_lone_tree():
+    """Section 4.4 & Stage 1 Fix #5: Lone tree at NE (210, 210), ~14.5m tall:
+    1 sturdy slightly tapered trunk + 4 broad overlapping sculpted canopy clusters recognizable from 0.3m low camera!
+    """
+    tx, ty = 210.0, 210.0
+    tz = float(tm.terrain_height(tx, ty))
+
+    # Trunk (~7.2m tall extending into canopy core, sturdy readable silhouette at 300m)
+    bm = bmesh.new()
+    bmesh.ops.create_cone(
+        bm,
+        cap_ends=True,
+        cap_tris=False,
+        segments=14,
+        radius1=0.95,
+        radius2=0.52,
+        depth=7.8,
+        matrix=Matrix.Translation((tx, ty, tz + 3.6)),
+    )
+    m_trunk = bpy.data.meshes.new("LoneTree_Trunk_Mesh")
+    bm.to_mesh(m_trunk)
+    bm.free()
+    m_trunk.polygons.foreach_set("use_smooth", [True] * len(m_trunk.polygons))
+    obj_trunk = bpy.data.objects.new("LoneTree_Trunk", m_trunk)
+    obj_trunk.pass_index = 2
+    bpy.context.collection.objects.link(obj_trunk)
+
+    # 4 broad overlapping organic canopy clusters (~15m wide, total tree height ~14.8m!)
+    lobes = [
+        # (ox, oy, oz_above_ground, sx, sy, sz)
+        ( 0.0,  0.0, 10.6, 6.4, 5.8, 4.1),  # broad central dome (top ~14.7m)
+        (-4.8,  2.2,  8.9, 4.8, 4.5, 3.3),  # wide NW shoulder mass
+        ( 5.0, -1.8,  9.2, 5.0, 4.6, 3.4),  # wide SE shoulder mass
+        ( 0.9,  1.8, 12.6, 4.2, 4.0, 2.7),  # gentle crown puff (top ~15.3m)
+    ]
+    bm_c = bmesh.new()
+    for ox, oy, oz, sx, sy, sz in lobes:
+        mat = Matrix.Translation((tx + ox, ty + oy, tz + oz)) @ Matrix.Diagonal((sx, sy, sz, 1.0))
+        bmesh.ops.create_icosphere(bm_c, subdivisions=3, radius=1.0, matrix=mat)
+    m_can = bpy.data.meshes.new("LoneTree_Canopy_Mesh")
+    bm_c.to_mesh(m_can)
+    bm_c.free()
+    m_can.polygons.foreach_set("use_smooth", [True] * len(m_can.polygons))
+    obj_can = bpy.data.objects.new("LoneTree_Canopy", m_can)
+    obj_can.pass_index = 3
+    bpy.context.collection.objects.link(obj_can)
+    return obj_trunk, obj_can
+
+
+def build_sea_line():
+    """Section 4.4 & Stage 1 Fix #4: Flat distant western ocean sheet ONLY in the West
+    (X in [-4500, -1100], Y in [-2400, 2400]), peeking as a razor-thin shimmering band slightly brighter than horizon!
+    """
+    bm = bmesh.new()
+    nx, ny = 24, 32
+    xs = np.linspace(-4500.0, -1100.0, nx)
+    ys = np.linspace(-2400.0, 2400.0, ny)
+    verts = []
+    for x in xs:
+        row = []
+        for y in ys:
+            r = math.hypot(x, y)
+            rc = max(r - 2200.0, 0.0)
+            # Rests slightly above dipped western coastal basin (-15.5m) so a razor-thin shining band shows ONLY West!
+            z = -10.8 - 0.0000046 * (rc * rc)
+            row.append(bm.verts.new((float(x), float(y), float(z))))
+        verts.append(row)
+    for ix in range(nx - 1):
+        for iy in range(ny - 1):
+            bm.faces.new((verts[ix][iy], verts[ix + 1][iy], verts[ix + 1][iy + 1], verts[ix][iy + 1]))
+    m_sea = bpy.data.meshes.new("Western_SeaLine_Mesh")
+    bm.to_mesh(m_sea)
+    bm.free()
+    obj_sea = bpy.data.objects.new("Western_SeaLine", m_sea)
+    obj_sea.pass_index = 4
+    bpy.context.collection.objects.link(obj_sea)
+    return obj_sea
+
+
+def _srgb_to_lin(c):
+    return tuple(float(np.clip(v, 0.0, 1.0) ** 2.2) for v in c) + (1.0,)
+
+
+def _build_cloud_shadow_mask_node(nt, pos_socket, frame_idx=0):
+    """Build exact Cycles shader node graph matching tm.cloud_shadow_at(x, y, frame_idx, sky_id=1)!
+    Evaluates separate organic multi-lobe cloud shadows with soft-yet-clear boundaries (0.76..1.04),
+    drifting West -> East (+X) identically to Painter Stage.
+    """
+    sep = nt.nodes.new("ShaderNodeSeparateXYZ")
+    nt.links.new(pos_socket, sep.inputs["Vector"])
+
+    lobes = tm.get_cloud_shadow_lobes_at_frame(frame_idx)
+    max_node = None
+
+    for cx, cy, rx, ry in lobes:
+        # dx = (x - cx) / rx
+        sub_x = nt.nodes.new("ShaderNodeMath"); sub_x.operation = 'SUBTRACT'
+        nt.links.new(sep.outputs["X"], sub_x.inputs[0])
+        sub_x.inputs[1].default_value = float(cx)
+
+        div_x = nt.nodes.new("ShaderNodeMath"); div_x.operation = 'DIVIDE'
+        nt.links.new(sub_x.outputs["Value"], div_x.inputs[0])
+        div_x.inputs[1].default_value = float(rx)
+
+        sq_x = nt.nodes.new("ShaderNodeMath"); sq_x.operation = 'MULTIPLY'
+        nt.links.new(div_x.outputs["Value"], sq_x.inputs[0])
+        nt.links.new(div_x.outputs["Value"], sq_x.inputs[1])
+
+        # dy = (y - cy) / ry
+        sub_y = nt.nodes.new("ShaderNodeMath"); sub_y.operation = 'SUBTRACT'
+        nt.links.new(sep.outputs["Y"], sub_y.inputs[0])
+        sub_y.inputs[1].default_value = float(cy)
+
+        div_y = nt.nodes.new("ShaderNodeMath"); div_y.operation = 'DIVIDE'
+        nt.links.new(sub_y.outputs["Value"], div_y.inputs[0])
+        div_y.inputs[1].default_value = float(ry)
+
+        sq_y = nt.nodes.new("ShaderNodeMath"); sq_y.operation = 'MULTIPLY'
+        nt.links.new(div_y.outputs["Value"], sq_y.inputs[0])
+        nt.links.new(div_y.outputs["Value"], sq_y.inputs[1])
+
+        add_sq = nt.nodes.new("ShaderNodeMath"); add_sq.operation = 'ADD'
+        nt.links.new(sq_x.outputs["Value"], add_sq.inputs[0])
+        nt.links.new(sq_y.outputs["Value"], add_sq.inputs[1])
+
+        dist = nt.nodes.new("ShaderNodeMath"); dist.operation = 'SQRT'
+        nt.links.new(add_sq.outputs["Value"], dist.inputs[0])
+
+        # Soft-yet-clear cloud shadow contour: 1 inside d<=0.76, smooth edge 0.76..1.04, 0 outside!
+        mr = nt.nodes.new("ShaderNodeMapRange")
+        mr.interpolation_type = 'SMOOTHSTEP'
+        mr.clamp = True
+        mr.inputs["From Min"].default_value = 0.76
+        mr.inputs["From Max"].default_value = 1.04
+        mr.inputs["To Min"].default_value = 1.0
+        mr.inputs["To Max"].default_value = 0.0
+        nt.links.new(dist.outputs["Value"], mr.inputs["Value"])
+
+        if max_node is None:
+            max_node = mr
+        else:
+            mx = nt.nodes.new("ShaderNodeMath"); mx.operation = 'MAXIMUM'
+            nt.links.new(max_node.outputs[0], mx.inputs[0])
+            nt.links.new(mr.outputs["Result"], mx.inputs[1])
+            max_node = mx
+
+    return max_node.outputs[0]
+
+
+def make_3tier_material(name, c_bright, c_mid, c_dark, c_horizon, sun_dir,
+                        fog_start=55.0, fog_far=2200.0, max_fog=0.985,
+                        enable_cloud_shadows=False, frame_idx=0,
+                        t_mid=0.558, t_bright=0.602):
+    """Section 6.5 & Stage 1 Fixes #2, #3, #4 custom Cycles Emission shader:
+    - Strictly STEPPED 3-tier color blocks (CONSTANT ColorRamp: Bright / Mid / Dark, ZERO smooth 3D shading!)
+    - Separate multi-lobe cloud shadows (Sky 1) step each ground color cleanly DOWN by ONE tier
+      (shifted subtly toward moonlit blue, NEVER grey/muddy!), with soft-yet-clear cloud borders!
+    - Smooth exponential aerial perspective melting softly into exact horizon color (0.985 by 2200m),
+      eliminating any hard bright horizon rim!
+    """
+    mat = bpy.data.materials.new(name)
+    mat.use_nodes = True
+    nt = mat.node_tree
+    nt.nodes.clear()
+
+    out = nt.nodes.new("ShaderNodeOutputMaterial")
+    emit = nt.nodes.new("ShaderNodeEmission")
+    geom = nt.nodes.new("ShaderNodeNewGeometry")
+    cam_data = nt.nodes.new("ShaderNodeCameraData")
+
+    # Normal · SunDir
+    dot = nt.nodes.new("ShaderNodeVectorMath")
+    dot.operation = 'DOT_PRODUCT'
+    sx, sy, sz = sun_dir / np.linalg.norm(sun_dir)
+    dot.inputs[1].default_value = (float(sx), float(sy), float(sz))
+    nt.links.new(geom.outputs["Normal"], dot.inputs[0])
+
+    # Crisp STEPPED 3-tier sunlit color ramp (CONSTANT interpolation -> clean flat color blocks!)
+    ramp_lit = nt.nodes.new("ShaderNodeValToRGB")
+    ramp_lit.color_ramp.interpolation = 'CONSTANT'
+    e = ramp_lit.color_ramp.elements
+    e[0].position = 0.0
+    e[0].color = _srgb_to_lin(c_dark)
+    e[1].position = float(t_bright)
+    e[1].color = _srgb_to_lin(c_bright)
+    e_m = ramp_lit.color_ramp.elements.new(float(t_mid))
+    e_m.color = _srgb_to_lin(c_mid)
+    nt.links.new(dot.outputs["Value"], ramp_lit.inputs["Fac"])
+
+    color_sock = ramp_lit.outputs["Color"]
+
+    if enable_cloud_shadows:
+        # Cloud shadow steps color cleanly DOWN by 1 tier with subtle moonlit-blue coolness (NEVER grey!):
+        # Bright -> Mid (slightly cool moonlit blue), Mid -> Dark (moonlit), Dark -> Deeper Moonlit Dark!
+        c_mid_sh = c_mid * 0.90 + pal.MOON_BLUE * 0.10
+        c_dark_sh = c_dark * 0.84 + pal.MOON_BLUE * 0.16
+        c_deep_sh = c_dark * 0.72 + pal.MOON_BLUE * 0.28
+
+        ramp_sh = nt.nodes.new("ShaderNodeValToRGB")
+        ramp_sh.color_ramp.interpolation = 'CONSTANT'
+        es = ramp_sh.color_ramp.elements
+        es[0].position = 0.0
+        es[0].color = _srgb_to_lin(c_deep_sh)
+        es[1].position = float(t_bright)
+        es[1].color = _srgb_to_lin(c_mid_sh)     # Bright -> Mid!
+        es_m = ramp_sh.color_ramp.elements.new(float(t_mid))
+        es_m.color = _srgb_to_lin(c_dark_sh)      # Mid -> Dark!
+        nt.links.new(dot.outputs["Value"], ramp_sh.inputs["Fac"])
+
+        sh_mask = _build_cloud_shadow_mask_node(nt, geom.outputs["Position"], frame_idx=frame_idx)
+        mix_sh = nt.nodes.new("ShaderNodeMix")
+        mix_sh.data_type = 'RGBA'
+        nt.links.new(sh_mask, mix_sh.inputs["Factor"])
+        nt.links.new(ramp_lit.outputs["Color"], mix_sh.inputs["A"])
+        nt.links.new(ramp_sh.outputs["Color"], mix_sh.inputs["B"])
+        color_sock = mix_sh.outputs["Result"]
+
+    # Smooth distance-based aerial perspective melting into exact horizon sky color (Fix #2 & #4!)
+    # Non-linear curve: map View Z Depth [fog_start..fog_far] -> [0..1], apply power 0.58 so near stays vivid
+    # while distant terrain fades seamlessly to 98.5% horizon color -> ZERO hard bright horizon line!
+    map_r = nt.nodes.new("ShaderNodeMapRange")
+    map_r.clamp = True
+    map_r.inputs["From Min"].default_value = float(fog_start)
+    map_r.inputs["From Max"].default_value = float(fog_far)
+    map_r.inputs["To Min"].default_value = 0.0
+    map_r.inputs["To Max"].default_value = 1.0
+    nt.links.new(cam_data.outputs["View Z Depth"], map_r.inputs["Value"])
+
+    # Gentle exponential-like curve: 1 - (1 - t)^2.4
+    inv1 = nt.nodes.new("ShaderNodeMath"); inv1.operation = 'SUBTRACT'
+    inv1.inputs[0].default_value = 1.0
+    nt.links.new(map_r.outputs["Result"], inv1.inputs[1])
+
+    pw = nt.nodes.new("ShaderNodeMath"); pw.operation = 'POWER'
+    nt.links.new(inv1.outputs["Value"], pw.inputs[0])
+    pw.inputs[1].default_value = 2.4
+
+    fog_t = nt.nodes.new("ShaderNodeMath"); fog_t.operation = 'SUBTRACT'
+    fog_t.inputs[0].default_value = 1.0
+    nt.links.new(pw.outputs["Value"], fog_t.inputs[1])
+
+    fog_fac = nt.nodes.new("ShaderNodeMath"); fog_fac.operation = 'MULTIPLY'
+    nt.links.new(fog_t.outputs["Value"], fog_fac.inputs[0])
+    fog_fac.inputs[1].default_value = float(max_fog)
+
+    mix_fog = nt.nodes.new("ShaderNodeMix")
+    mix_fog.data_type = 'RGBA'
+    mix_fog.inputs["B"].default_value = _srgb_to_lin(c_horizon)
+    nt.links.new(fog_fac.outputs["Value"], mix_fog.inputs["Factor"])
+    nt.links.new(color_sock, mix_fog.inputs["A"])
+
+    nt.links.new(mix_fog.outputs["Result"], emit.inputs["Color"])
+    nt.links.new(emit.outputs["Emission"], out.inputs["Surface"])
+    return mat
+
+
+def make_flat_material(name, rgb, c_horizon=None, fog_far=1400.0, max_fog=0.72):
+    mat = bpy.data.materials.new(name)
+    mat.use_nodes = True
+    nt = mat.node_tree
+    nt.nodes.clear()
+    out = nt.nodes.new("ShaderNodeOutputMaterial")
+    emit = nt.nodes.new("ShaderNodeEmission")
+    if c_horizon is not None:
+        cam_data = nt.nodes.new("ShaderNodeCameraData")
+        map_r = nt.nodes.new("ShaderNodeMapRange")
+        map_r.clamp = True
+        map_r.inputs["From Min"].default_value = 50.0
+        map_r.inputs["From Max"].default_value = float(fog_far)
+        map_r.inputs["To Min"].default_value = 0.0
+        map_r.inputs["To Max"].default_value = float(max_fog)
+        nt.links.new(cam_data.outputs["View Z Depth"], map_r.inputs["Value"])
+        mix = nt.nodes.new("ShaderNodeMix")
+        mix.data_type = 'RGBA'
+        mix.inputs["A"].default_value = _srgb_to_lin(rgb)
+        mix.inputs["B"].default_value = _srgb_to_lin(c_horizon)
+        nt.links.new(map_r.outputs["Result"], mix.inputs["Factor"])
+        nt.links.new(mix.outputs["Result"], emit.inputs["Color"])
+    else:
+        emit.inputs["Color"].default_value = _srgb_to_lin(rgb)
+    nt.links.new(emit.outputs["Emission"], out.inputs["Surface"])
+    return mat
+
+
+def setup_world_sky(sky_id=1):
+    sky = pal.get_sky(sky_id)
+    scene = bpy.context.scene
+    world = bpy.data.worlds.new("Meadow_Sky_World")
+    scene.world = world
+    world.use_nodes = True
+    nt = world.node_tree
+    nt.nodes.clear()
+
+    out = nt.nodes.new("ShaderNodeOutputWorld")
+    bg = nt.nodes.new("ShaderNodeBackground")
+    tex_coord = nt.nodes.new("ShaderNodeTexCoord")
+    sep = nt.nodes.new("ShaderNodeSeparateXYZ")
+
+    # Ray Z in [0..1] mapped smoothly with soft horizon band so sky & distant terrain meet seamlessly!
+    map_r = nt.nodes.new("ShaderNodeMapRange")
+    map_r.clamp = True
+    map_r.inputs["From Min"].default_value = 0.0
+    map_r.inputs["From Max"].default_value = 0.85
+    map_r.inputs["To Min"].default_value = 0.0
+    map_r.inputs["To Max"].default_value = 1.0
+
+    pw = nt.nodes.new("ShaderNodeMath"); pw.operation = 'POWER'
+    pw.inputs[1].default_value = 0.72
+
+    mix = nt.nodes.new("ShaderNodeMix")
+    mix.data_type = 'RGBA'
+    mix.inputs["A"].default_value = _srgb_to_lin(sky["horizon"])
+    mix.inputs["B"].default_value = _srgb_to_lin(sky["zenith"])
+
+    nt.links.new(tex_coord.outputs["Generated"], sep.inputs["Vector"])
+    nt.links.new(sep.outputs["Z"], map_r.inputs["Value"])
+    nt.links.new(map_r.outputs["Result"], pw.inputs[0])
+    nt.links.new(pw.outputs["Value"], mix.inputs["Factor"])
+    nt.links.new(mix.outputs["Result"], bg.inputs["Color"])
+    nt.links.new(bg.outputs["Background"], out.inputs["Surface"])
+
+
+def apply_camera_pose(cam_obj, pose):
+    cam_obj.location = tuple(float(v) for v in pose["pos"])
+    R = pose["R"]
+    mat = Matrix((
+        (float(R[0, 0]), float(R[0, 1]), float(R[0, 2]), float(pose["pos"][0])),
+        (float(R[1, 0]), float(R[1, 1]), float(R[1, 2]), float(pose["pos"][1])),
+        (float(R[2, 0]), float(R[2, 1]), float(R[2, 2]), float(pose["pos"][2])),
+        (0.0, 0.0, 0.0, 1.0),
+    ))
+    cam_obj.matrix_world = mat
+    cam_obj.data.lens = float(pose["focal_mm"])
+    cam_obj.data.sensor_width = float(pose["sensor_width_mm"])
+    cam_obj.data.clip_start = 0.04
+    cam_obj.data.clip_end = 8000.0
+
+
+def build_animated_camera():
+    cam_data = bpy.data.cameras.new("Cam_Main_Data")
+    cam_obj = bpy.data.objects.new("Cam_Main", cam_data)
+    bpy.context.collection.objects.link(cam_obj)
+    bpy.context.scene.camera = cam_obj
+
+    for f in range(tm.TOTAL_FRAMES):
+        pose = tm.get_camera_pose(f)
+        apply_camera_pose(cam_obj, pose)
+        cam_obj.keyframe_insert(data_path="location", frame=f)
+        cam_obj.keyframe_insert(data_path="rotation_euler", frame=f)
+        cam_data.keyframe_insert(data_path="lens", frame=f)
+
+    if cam_obj.animation_data and cam_obj.animation_data.action:
+        for fc in cam_obj.animation_data.action.fcurves:
+            for kp in fc.keyframe_points:
+                kp.interpolation = 'CONSTANT'
+    return cam_obj
+
+
+def render_stage1_checks(cam_obj):
+    """Section 6.2, Deliverable 2, & Stage 1 Feedback Point 6:
+    Render ALL required check views at 24mm with crisp 3-tier + cloud shadows + soft horizon:
+      - 0.3m high beside hollow looking South, East, West, North (+ Northeast toward Lone Tree!)
+      - 60m high aerial overview angled ~40-45 deg downward
+    """
+    scene = bpy.context.scene
+    tmp_cam_data = bpy.data.cameras.new("Cam_Check_Data")
+    check_cam = bpy.data.objects.new("Cam_Check", tmp_cam_data)
+    bpy.context.collection.objects.link(check_cam)
+    scene.camera = check_cam
+
+    scene.render.engine = 'CYCLES'
+    scene.cycles.device = 'CPU'
+    scene.cycles.samples = 4
+    scene.cycles.use_denoising = False
+    scene.cycles.max_bounces = 0
+    scene.render.resolution_x = 1280
+    scene.render.resolution_y = 720
+    scene.render.image_settings.file_format = 'PNG'
+    scene.view_settings.view_transform = 'Standard'
+
+    out_dir = os.path.join(ROOT, "blender_stage", "world_screenshots")
+    os.makedirs(out_dir, exist_ok=True)
+
+    # 0.3m high beside East hollow looking in all 4 cardinals + NE (for Lone Tree verification!)
+    cx, cy = 0.85, -0.35
+    gz = float(tm.terrain_height(cx, cy))
+    views_03m = [
+        ("world_03_south.png",     -90.0, 3.0),
+        ("world_02_east.png",        0.0, 3.0),
+        ("world_04_west.png",      180.0, 3.0),
+        ("world_01_north.png",      90.0, 3.0),
+        ("world_06_northeast.png",  45.0, 3.5),
+    ]
+    for fname, yaw, pitch in views_03m:
+        apply_camera_pose(check_cam, {
+            "pos": np.array([cx, cy, gz + 0.30]),
+            "R": tm.yaw_pitch_roll_matrix(yaw, pitch, 0.0),
+            "focal_mm": 24.0, "sensor_width_mm": 36.0,
+        })
+        scene.render.filepath = os.path.join(out_dir, fname)
+        bpy.ops.render.render(write_still=True)
+
+    # 60m aerial overview (~40-45 deg downward)
+    apply_camera_pose(check_cam, tm.get_aerial_overview_camera())
+    scene.render.filepath = os.path.join(out_dir, "world_05_aerial_60m.png")
+    bpy.ops.render.render(write_still=True)
+
+    # Clean up temp camera and restore Cam_Main
+    scene.camera = cam_obj
+    bpy.data.objects.remove(check_cam, do_unlink=True)
+    bpy.data.cameras.remove(tmp_cam_data, do_unlink=True)
+
+
+def generate_world_anchors():
+    """Section 6.4: Generate ALL world-fixed stroke anchors with deterministic permanent IDs!"""
+    rng = np.random.default_rng(20261126)
+
+    records = {
+        "pos": [], "normal": [], "type": [], "lod": [],
+        "height": [], "width": [], "bend": [], "color_tier": [],
+        "clump_id": [], "brush_id": [], "dir_xy": [], "aux": [],
+    }
+    next_clump = 1
+
+    def add_batch(pos, normal, typ, lod, height, width, bend, color_tier, clump_id, brush_id, dir_xy=None, aux=None):
+        n = len(pos)
+        if n == 0:
+            return
+        records["pos"].append(np.asarray(pos, dtype=np.float32))
+        records["normal"].append(np.asarray(normal, dtype=np.float32))
+        records["type"].append(np.full(n, typ, dtype=np.int8))
+        records["lod"].append(np.full(n, lod, dtype=np.int8))
+        records["height"].append(np.asarray(height, dtype=np.float32))
+        records["width"].append(np.asarray(width, dtype=np.float32))
+        records["bend"].append(np.asarray(bend, dtype=np.float32))
+        records["color_tier"].append(np.asarray(color_tier, dtype=np.int8))
+        records["clump_id"].append(np.asarray(clump_id, dtype=np.int32))
+        records["brush_id"].append(np.asarray(brush_id, dtype=np.int16))
+        records["dir_xy"].append(np.zeros((n, 2), dtype=np.float32) if dir_xy is None else np.asarray(dir_xy, dtype=np.float32))
+        records["aux"].append(np.zeros(n, dtype=np.float32) if aux is None else np.asarray(aux, dtype=np.float32))
+
+    def patch_color_tier(xs, ys, jitter_prob=0.08):
+        """Match Blender's EXACT 3-tier slope thresholds (0.558 / 0.602) so grass & base terrain tiers align 100%!"""
+        nx, ny, nz = tm.terrain_normal(xs, ys)
+        sun = pal.SKIES[1]["sun_dir"]
+        sun = sun / np.linalg.norm(sun)
+        ndotl = nx * sun[0] + ny * sun[1] + nz * sun[2]
+        tiers = np.where(ndotl >= 0.602, 2, np.where(ndotl < 0.558, 0, 1))
+        # Subtle organic boundary softness only
+        j = rng.random(len(xs))
+        tiers = np.where(j < jitter_prob * 0.5, np.minimum(tiers + 1, 2), tiers)
+        tiers = np.where((j >= jitter_prob * 0.5) & (j < jitter_prob), np.maximum(tiers - 1, 0), tiers)
+        return tiers.astype(np.int8)
+
+    # 1. PRESSED-DOWN CONCAVE SUNLIT GRASS HOLLOWS (type=1):
+    # Redesigned per self_review_protocol P0 fix:
+    # Real pressed-down grass lies FLAT catching warm overhead sunlight (BRIGHTER golden-green interior!),
+    # with a clean SW inner-wall concave shadow crescent (sun comes from SW (-0.58,-0.58,+0.57)) and a
+    # soft sunlit NE inner lip -> reads IMMEDIATELY as two concave sunken grass nests, NEVER dark thorny bushes!
+    # aux tags: -1.0 = flat sunlit interior bed, -0.5 = SW concave inner-wall shadow crescent, +1.0 = soft NE sunlit lip
+    h_xs, h_ys, h_dx, h_dy, h_aux, h_tiers_list = [], [], [], [], [], []
+    for h_i, (cx, cy) in enumerate([(0.0, 0.0), (-0.9, 0.0)]):
+        # 1a) Smooth combed flat sunlit interior bed covering r in [0.0, 0.88] (long soft N-S + slightly radiating flat strokes)
+        n_bed = 260
+        ub = rng.uniform(0.0, 2.0 * math.pi, n_bed)
+        rb = np.sqrt(rng.uniform(0.0, 0.82, n_bed))
+        xb = cx + rb * 0.34 * np.cos(ub)
+        yb = cy + rb * 0.90 * np.sin(ub)
+        # Gently combed along body axis & softly outward (smooth flat mat, ZERO outward spiky thorns!)
+        bdx = 0.28 * np.cos(ub) + 0.55 + rng.uniform(-0.14, 0.14, n_bed)
+        bdy = 0.65 * np.sin(ub) + rng.uniform(-0.18, 0.18, n_bed)
+        bn = np.sqrt(bdx * bdx + bdy * bdy + 1e-6)
+        h_xs.append(xb); h_ys.append(yb); h_dx.append(bdx / bn); h_dy.append(bdy / bn)
+        h_aux.append(np.full(n_bed, -1.0))
+        # Warm golden-bright flattened sunlit grass inside bed (East hollow slightly warmer/brighter than empty West!)
+        p_br = [0.22, 0.78] if h_i == 0 else [0.35, 0.65]
+        h_tiers_list.append(rng.choice([1, 2], size=n_bed, p=p_br))
+
+        # 1b) Crisp SW inner-wall concave shadow crescent (facing away from SW sun -> unmistakable sunken bowl depth!)
+        n_sh = 115
+        # Angles along SW arc (theta in [145 deg, 295 deg] -> West & South inner lip)
+        us = rng.uniform(math.radians(135.0), math.radians(305.0), n_sh)
+        rs = rng.uniform(0.70, 0.98, n_sh)
+        xs_s = cx + rs * 0.35 * np.cos(us)
+        ys_s = cy + rs * 0.92 * np.sin(us)
+        # Stroke tangent follows the smooth oval contour edge (ZERO radial spikes!)
+        tdx = -0.35 * np.sin(us)
+        tdy =  0.92 * np.cos(us)
+        tn = np.sqrt(tdx * tdx + tdy * tdy + 1e-6)
+        h_xs.append(xs_s); h_ys.append(ys_s); h_dx.append(tdx / tn); h_dy.append(tdy / tn)
+        h_aux.append(np.full(n_sh, -0.5))
+        h_tiers_list.append(rng.choice([0, 1], size=n_sh, p=[0.72, 0.28]))
+
+        # 1c) Soft sunlit NE inner-wall highlight lip (catching direct SW sunlight on opposite concave wall!)
+        n_hi = 105
+        uh = rng.uniform(math.radians(-45.0), math.radians(125.0), n_hi)
+        rh = rng.uniform(0.74, 1.02, n_hi)
+        xh = cx + rh * 0.35 * np.cos(uh)
+        yh = cy + rh * 0.92 * np.sin(uh)
+        tdx_h = -0.35 * np.sin(uh)
+        tdy_h =  0.92 * np.cos(uh)
+        tn_h = np.sqrt(tdx_h * tdx_h + tdy_h * tdy_h + 1e-6)
+        h_xs.append(xh); h_ys.append(yh); h_dx.append(tdx_h / tn_h); h_dy.append(tdy_h / tn_h)
+        h_aux.append(np.full(n_hi, 1.0))
+        h_tiers_list.append(np.full(n_hi, 2, dtype=np.int8))
+
+    h_xs, h_ys = np.concatenate(h_xs), np.concatenate(h_ys)
+    h_zs = tm.terrain_height(h_xs, h_ys)
+    hnx, hny, hnz = tm.terrain_normal(h_xs, h_ys)
+    h_dx, h_dy, h_aux = np.concatenate(h_dx), np.concatenate(h_dy), np.concatenate(h_aux)
+    h_tiers = np.concatenate(h_tiers_list).astype(np.int8)
+    add_batch(
+        pos=np.column_stack([h_xs, h_ys, h_zs]),
+        normal=np.column_stack([hnx, hny, hnz]),
+        typ=1, lod=0,
+        height=np.where(h_aux < -0.75, rng.uniform(0.32, 0.48, len(h_xs)), rng.uniform(0.26, 0.40, len(h_xs))),
+        width=np.where(h_aux < -0.75, rng.uniform(0.11, 0.17, len(h_xs)), rng.uniform(0.08, 0.13, len(h_xs))),
+        bend=rng.uniform(0.75, 1.0, len(h_xs)),
+        color_tier=h_tiers,
+        clump_id=np.arange(next_clump, next_clump + len(h_xs)),
+        brush_id=rng.integers(0, 10, len(h_xs)),
+        dir_xy=np.column_stack([h_dx, h_dy]),
+        aux=h_aux,
+    )
+    next_clump += len(h_xs)
+
+    # 2. HERO FOREGROUND CLUMPS FOR SPECIFIC SHOTS
+    hero_pts = []
+    hx, hy = 0.62, -0.42
+    for k, (ox, oy, hh, ww) in enumerate([
+        (0.00,  0.00, 0.53, 0.030), (-0.05, 0.03, 0.46, 0.034),
+        ( 0.06,-0.04, 0.44, 0.036), (-0.09,-0.05, 0.48, 0.038),
+    ]):
+        hero_pts.append((hx + ox, hy + oy, float(tm.terrain_height(hx + ox, hy + oy)), hh, ww, 2 if k == 0 else 1))
+
+    # Track per-blade aux tag: 2.0=normal hero, 2.5=F2/F5 tall sky ring, 3.0=F6 South 60-deg bottom fringe
+    hero_aux = [2.0] * len(hero_pts)
+
+    # F5 upward framing grass silhouette ring around (0, 0.60):
+    # Slightly denser on Left/Right flanks & gentler at top/bottom to form an unmistakable oval/almond sky opening
+    # matching Amy's spread finger-gap on F4 Beat 16 (Item 6 Shape Match)!
+    for i in range(60):
+        ang = (2.0 * math.pi * i / 60.0) + rng.uniform(-0.05, 0.05)
+        # Oval opening: slightly closer on left/right sides (flanks), wider along view axis -> clean eye/almond sky opening
+        rad = rng.uniform(0.28, 0.52) * (0.92 + 0.16 * abs(math.sin(ang)))
+        gx, gy = rad * math.cos(ang), 0.60 + rad * math.sin(ang)
+        _, hm, _, _ = tm.hollow_profile(gx, gy)
+        if hm > 0.72:
+            continue
+        hero_pts.append((gx, gy, float(tm.terrain_height(gx, gy)), rng.uniform(0.82, 1.18), rng.uniform(0.024, 0.044),
+                         int(rng.choice([0, 1, 2], p=[0.45, 0.40, 0.15]))))
+        hero_aux.append(2.5)
+
+    # F2 gale upward grass ring around (0.45, -0.20) (camera +0.16m looking +78 deg 18mm -> whipping grass edges!)
+    for i in range(48):
+        ang = (2.0 * math.pi * i / 48.0) + rng.uniform(-0.07, 0.07)
+        rad = rng.uniform(0.24, 0.54)
+        gx, gy = 0.45 + rad * math.cos(ang), -0.20 + rad * math.sin(ang)
+        _, hm, _, _ = tm.hollow_profile(gx, gy)
+        if hm > 0.70:
+            continue
+        hero_pts.append((gx, gy, float(tm.terrain_height(gx, gy)), rng.uniform(0.76, 1.10), rng.uniform(0.026, 0.048),
+                         int(rng.choice([0, 1, 2], p=[0.30, 0.45, 0.25]))))
+        hero_aux.append(2.5)
+
+    # F6 South 60-degree bottom-edge grass fringe (Item 8):
+    # F6 cam sits at (0.60, 0.90, gz_cam + 0.34), yaw=-90 (South -Y), pitch=+60 deg (bottom edge = +37.13 deg).
+    # Compensate exact downhill South terrain slope (cam_z_f6 - gz_blade) so tips sit GUARANTEED at +39.8..+44.8 deg ->
+    # crisp level row of dark nocturnal grass tips across bottom 6-17% of F6a end & F6e 60-deg freeze!
+    cam_z_f6 = float(tm.terrain_height(0.60, 0.90)) + 0.34
+    for i in range(56):
+        frac = (i + rng.uniform(-0.32, 0.32)) / 56.0
+        gx = 0.60 + (frac - 0.5) * 1.44
+        gy = rng.uniform(0.24, 0.54)
+        gz_b = float(tm.terrain_height(gx, gy))
+        d_south = 0.90 - gy
+        el_tgt = math.radians(rng.uniform(42.5, 48.5))
+        hh_f6 = (cam_z_f6 - gz_b) + d_south * math.tan(el_tgt)
+        hero_pts.append((gx, gy, gz_b, float(np.clip(hh_f6, 0.72, 1.42)),
+                         rng.uniform(0.022, 0.036), int(rng.choice([0, 1], p=[0.65, 0.35]))))
+        hero_aux.append(3.0)
+
+    for i in range(18):
+        along = rng.uniform(0.85, 2.2)
+        side = rng.uniform(-1.3, 1.3)
+        gx = 2.5 - 0.595 * along + 0.804 * side
+        gy = -4.0 + 0.804 * along + 0.595 * side
+        hero_pts.append((gx, gy, float(tm.terrain_height(gx, gy)), rng.uniform(0.46, 0.60), rng.uniform(0.042, 0.068),
+                         int(rng.choice([0, 1, 2], p=[0.40, 0.40, 0.20]))))
+        hero_aux.append(2.0)
+
+    # F6c hero grass blade tip positioned directly on F6c camera ray (matches ink drop & Amy fingertip!)
+    p6c = tm.get_camera_pose(328)
+    f6c, r6c, u6c = -p6c["R"][:, 2], p6c["R"][:, 0], p6c["R"][:, 1]
+    tip6 = p6c["pos"] + f6c * 0.40 - r6c * 0.015 - u6c * 0.008
+    gz6_root = float(tm.terrain_height(tip6[0], tip6[1]))
+    hh6 = float(max(0.35, tip6[2] - gz6_root))
+    hero_pts.append((float(tip6[0]), float(tip6[1]), gz6_root, hh6, 0.020, 1))
+    hero_aux.append(2.0)
+    # 2 companion blades subtly framing lower-left of F6c macro
+    for ox6, oy6, dh6 in [(-0.045, -0.02, -0.05), (0.015, -0.05, -0.07)]:
+        bx6, by6 = float(tip6[0]) + ox6, float(tip6[1]) + oy6
+        bz6 = float(tm.terrain_height(bx6, by6))
+        hero_pts.append((bx6, by6, bz6, max(0.30, hh6 + dh6), 0.022, 0))
+        hero_aux.append(2.0)
+
+    hp = np.array(hero_pts, dtype=np.float64)
+    hnx, hny, hnz = tm.terrain_normal(hp[:, 0], hp[:, 1])
+    add_batch(
+        pos=hp[:, :3], normal=np.column_stack([hnx, hny, hnz]),
+        typ=0, lod=0, height=hp[:, 3], width=hp[:, 4],
+        bend=rng.uniform(0.30, 0.65, len(hp)), color_tier=hp[:, 5].astype(np.int8),
+        clump_id=np.arange(next_clump, next_clump + len(hp)),
+        brush_id=rng.integers(0, 10, len(hp)), aux=np.array(hero_aux, dtype=np.float32),
+    )
+    next_clump += len(hp)
+
+    # 3. TIER S (~10% area): CORE FINE FOCAL GRASS CLUMPS (lod=0, r < 6.8m)
+    # Kept strictly for foreground focal framing & hollow edges (never carpets midground!)
+    n_clumps_fine = 780
+    ang = rng.uniform(0.0, 2.0 * math.pi, n_clumps_fine)
+    rad = np.sqrt(rng.uniform(0.15, 1.0, n_clumps_fine)) * 6.8
+    cxs = -0.45 + rad * np.cos(ang)
+    cys = rad * np.sin(ang)
+    _, hm, _, _ = tm.hollow_profile(cxs, cys)
+    keep = hm < 0.20
+    cxs, cys = cxs[keep], cys[keep]
+    ctiers = patch_color_tier(cxs, cys, jitter_prob=0.06)
+
+    g_pos, g_h, g_w, g_b, g_t, g_cid, g_bid, g_dxy = [], [], [], [], [], [], [], []
+    for i in range(len(cxs)):
+        cid = next_clump; next_clump += 1
+        k_blades = int(rng.integers(3, 5))
+        base_h = rng.uniform(0.38, 0.56)
+        base_t = ctiers[i]
+        for b in range(k_blades):
+            px = cxs[i] + rng.uniform(-0.05, 0.05)
+            py = cys[i] + rng.uniform(-0.05, 0.05)
+            g_pos.append((px, py))
+            g_h.append(base_h * rng.uniform(0.80, 1.18))
+            g_w.append(rng.uniform(0.044, 0.092))
+            g_b.append(rng.uniform(0.28, 0.68))
+            g_t.append(base_t)
+            g_cid.append(cid)
+            g_bid.append(int(rng.integers(0, 10)))
+            fan = (b - 0.5 * (k_blades - 1)) * 0.24 + rng.uniform(-0.08, 0.08)
+            g_dxy.append((fan, rng.uniform(-0.08, 0.08)))
+
+    g_pos = np.array(g_pos, dtype=np.float64)
+    gzs = tm.terrain_height(g_pos[:, 0], g_pos[:, 1])
+    gnx, gny, gnz = tm.terrain_normal(g_pos[:, 0], g_pos[:, 1])
+    add_batch(
+        pos=np.column_stack([g_pos[:, 0], g_pos[:, 1], gzs]),
+        normal=np.column_stack([gnx, gny, gnz]),
+        typ=0, lod=0, height=g_h, width=g_w, bend=g_b, color_tier=g_t,
+        clump_id=g_cid, brush_id=g_bid, dir_xy=g_dxy,
+    )
+
+    # 4. TIER M (~30% area): MEDIUM STRUCTURAL & BOUNDARY STROKES (lod=1)
+    # 4a) Near core & focal canopy (r < 12m) + F1 flight corridor — strong size diversity (never uniform tiles!)
+    n_core_med = 1250
+    ang_c = rng.uniform(0.0, 2.0 * math.pi, n_core_med)
+    rad_c = np.sqrt(rng.uniform((0.75 / 12.0) ** 2, 1.0, n_core_med)) * 12.0
+    n_ring_med = 1450
+    ang_r = rng.uniform(0.0, 2.0 * math.pi, n_ring_med)
+    rad_r = np.sqrt(rng.uniform((6.0 / 28.0) ** 2, 1.0, n_ring_med)) * 28.0
+    n_f1_med = 1200
+    mxs = np.concatenate([-0.45 + rad_c * np.cos(ang_c), -0.45 + rad_r * np.cos(ang_r), rng.uniform(-44.0, 6.0, n_f1_med)])
+    mys = np.concatenate([rad_c * np.sin(ang_c), rad_r * np.sin(ang_r), rng.uniform(-16.0, 8.0, n_f1_med)])
+    _, hm, _, _ = tm.hollow_profile(mxs, mys)
+    keep = hm < 0.16
+    mxs, mys = mxs[keep], mys[keep]
+    mzs = tm.terrain_height(mxs, mys)
+    mnx, mny, mnz = tm.terrain_normal(mxs, mys)
+    mdist = np.sqrt(mxs * mxs + mys * mys)
+    m_scale = 1.0 + 0.040 * np.clip(mdist - 4.0, 0.0, 24.0)
+    sz_var = rng.uniform(0.72, 1.48, len(mxs))
+    add_batch(
+        pos=np.column_stack([mxs, mys, mzs]),
+        normal=np.column_stack([mnx, mny, mnz]),
+        typ=0, lod=1,
+        height=rng.uniform(0.46, 0.68, len(mxs)) * m_scale * sz_var,
+        width=rng.uniform(0.16, 0.34, len(mxs)) * m_scale * sz_var,
+        bend=rng.uniform(0.32, 0.72, len(mxs)),
+        color_tier=patch_color_tier(mxs, mys, jitter_prob=0.04),
+        clump_id=np.arange(next_clump, next_clump + len(mxs)),
+        brush_id=rng.integers(0, 10, len(mxs)),
+        dir_xy=np.column_stack([rng.uniform(-0.14, 0.14, len(mxs)), np.zeros(len(mxs))]),
+        aux=np.zeros(len(mxs)),  # aux=0 -> near/corridor medium grass
+    )
+    next_clump += len(mxs)
+
+    # 4b) Mid-ring boundary/crest medium strokes (lod=1, aux=1, r in [20m, 240m])
+    # Painter stage concentrates these along cloud-shadow borders, terrain tier edges, & wave crests
+    # while thinning uniform interiors to ~14% -> ZERO fish-scale / sesame-dot carpet!
+    n_mid_edge = 1500
+    ang_e = rng.uniform(0.0, 2.0 * math.pi, n_mid_edge)
+    rad_e = np.exp(rng.uniform(math.log(20.0), math.log(240.0), n_mid_edge))
+    exs, eys = rad_e * np.cos(ang_e), rad_e * np.sin(ang_e)
+    ezs = tm.terrain_height(exs, eys)
+    enx, eny, enz = tm.terrain_normal(exs, eys)
+    # World-fixed sweeping contour direction (smooth broadside around all 360 deg + slight organic drift!)
+    ew_ang = ang_e + 0.5 * math.pi + rng.uniform(-0.22, 0.22, n_mid_edge)
+    e_dx = np.cos(ew_ang)
+    e_dy = np.sin(ew_ang)
+    e_var = rng.uniform(0.75, 1.45, n_mid_edge)
+    add_batch(
+        pos=np.column_stack([exs, eys, ezs]),
+        normal=np.column_stack([enx, eny, enz]),
+        typ=0, lod=1,
+        height=rad_e * rng.uniform(0.085, 0.165, n_mid_edge) * e_var,
+        width=rad_e * rng.uniform(0.026, 0.052, n_mid_edge) * e_var,
+        bend=rng.uniform(0.35, 0.75, n_mid_edge),
+        color_tier=patch_color_tier(exs, eys, jitter_prob=0.04),
+        clump_id=np.arange(next_clump, next_clump + n_mid_edge),
+        brush_id=rng.integers(0, 10, n_mid_edge),
+        dir_xy=np.column_stack([e_dx, e_dy]),
+        aux=np.ones(n_mid_edge),  # aux=1 -> mid-ring contour-aligned boundary/edge stroke
+    )
+    next_clump += n_mid_edge
+
+    # 5. TIER L (~60% area): LARGE BROAD GOUACHE BLOCKS (lod=3 near-large, lod=4 macro-large!)
+    # Section 7.5: Fill major light/dark zones with FEW, HUGE sweeping gouache strokes!
+    # 5a) Near-Mid Large Blocks (lod=3, r in [1.2m, 38m] + F1 corridor)
+    n_l3_ring = 440
+    ang_l3 = rng.uniform(0.0, 2.0 * math.pi, n_l3_ring)
+    # Slightly more density near core, sparser & MUCH larger further out
+    rad_l3 = np.exp(rng.uniform(math.log(1.3), math.log(38.0), n_l3_ring))
+    n_l3_f1 = 220
+    l3_xs = np.concatenate([-0.45 + rad_l3 * np.cos(ang_l3), rng.uniform(-52.0, 6.0, n_l3_f1)])
+    l3_ys = np.concatenate([rad_l3 * np.sin(ang_l3), rng.uniform(-18.0, 10.0, n_l3_f1)])
+    _, hm_l3, _, _ = tm.hollow_profile(l3_xs, l3_ys)
+    keep_l3 = hm_l3 < 0.14
+    l3_xs, l3_ys = l3_xs[keep_l3], l3_ys[keep_l3]
+    l3_r = np.sqrt(l3_xs * l3_xs + l3_ys * l3_ys)
+    l3_zs = tm.terrain_height(l3_xs, l3_ys)
+    l3_nx, l3_ny, l3_nz = tm.terrain_normal(l3_xs, l3_ys)
+    # World-fixed sweeping wind-to-contour direction (predominantly East +X near hollows, turning broadside at r>12m!)
+    az_l3 = np.arctan2(l3_ys, l3_xs)
+    # Smoothly align tangent with positive-X hemisphere of azimuth circle near N/S and hillside broadside at E/W
+    t_az_x = -np.sin(az_l3)
+    t_az_y = np.cos(az_l3)
+    # Blend wind (+1, 0) near core -> smooth hillside broadside in midground
+    w_blend = tm.smoothstep(8.0, 26.0, l3_r)
+    # Choose tangent sign pointing generally East (+X) when near N/S so wind stays coherent
+    flip = np.where(t_az_x < -0.15, -1.0, 1.0)
+    dir3_x = (1.0 - w_blend) * 1.0 + w_blend * (t_az_x * flip)
+    dir3_y = (1.0 - w_blend) * (0.22 * np.sin(l3_xs * 0.11 + l3_ys * 0.09)) + w_blend * (t_az_y * flip)
+    d3_n = np.sqrt(dir3_x * dir3_x + dir3_y * dir3_y + 1e-6)
+    dir3_x /= d3_n; dir3_y /= d3_n
+    l3_w = (0.48 + 0.088 * l3_r) * rng.uniform(0.85, 1.38, len(l3_xs))
+    l3_h = l3_w * rng.uniform(2.5, 3.8, len(l3_xs))
+    add_batch(
+        pos=np.column_stack([l3_xs, l3_ys, l3_zs]),
+        normal=np.column_stack([l3_nx, l3_ny, l3_nz]),
+        typ=0, lod=3,
+        height=l3_h,
+        width=l3_w,
+        bend=rng.uniform(-0.18, 0.18, len(l3_xs)),
+        color_tier=patch_color_tier(l3_xs, l3_ys, jitter_prob=0.0),
+        clump_id=np.arange(next_clump, next_clump + len(l3_xs)),
+        brush_id=rng.integers(0, 10, len(l3_xs)),
+        dir_xy=np.column_stack([dir3_x, dir3_y]),
+    )
+    next_clump += len(l3_xs)
+
+    # 5b) Macro Mid-Far Large Gouache Blocks (lod=4, covering ALL r in [0m, 400m]!)
+    # Fades in cleanly at camera distance z_d > 18m -> gives 60m aerial & distant slopes HUGE bold gouache blocks!
+    # Inner macro blanket (r in [0m, 30m]): visible ONLY from high aerial / far distance (z_d > 18m)
+    n_l4_in = 85
+    ang_in = rng.uniform(0.0, 2.0 * math.pi, n_l4_in)
+    rad_in = np.sqrt(rng.uniform(0.02, 1.0, n_l4_in)) * 30.0
+    in_xs, in_ys = rad_in * np.cos(ang_in), rad_in * np.sin(ang_in)
+    # Orient inner macro blocks gently SE/East broadside to aerial NE view & wind
+    in_ang = rng.uniform(-0.35, 0.15, n_l4_in) - 0.35
+    in_dx, in_dy = np.cos(in_ang), np.sin(in_ang)
+    in_w = rng.uniform(3.8, 6.8, n_l4_in)
+    in_h = in_w * rng.uniform(2.6, 3.9, n_l4_in)
+
+    # Outer macro log-ring (r in [22m, 400m]): FEW, HUGE strokes (bigger & sparser further out!)
+    n_l4_out = 920
+    ang_out = rng.uniform(0.0, 2.0 * math.pi, n_l4_out)
+    rad_out = np.exp(rng.uniform(math.log(22.0), math.log(400.0), n_l4_out))
+    out_xs, out_ys = rad_out * np.cos(ang_out), rad_out * np.sin(ang_out)
+    # Pure C-inf smooth azimuth-tangent broadside around ALL 360 deg + slight natural brushstroke tilt!
+    out_tilt = rng.uniform(-0.16, 0.16, n_l4_out)
+    out_dx = -np.sin(ang_out + out_tilt)
+    out_dy = np.cos(ang_out + out_tilt)
+    out_w = rad_out * rng.uniform(0.095, 0.175, n_l4_out)
+    out_h = out_w * rng.uniform(2.6, 3.8, n_l4_out)
+
+    l4_xs = np.concatenate([in_xs, out_xs])
+    l4_ys = np.concatenate([in_ys, out_ys])
+    l4_zs = tm.terrain_height(l4_xs, l4_ys)
+    l4_nx, l4_ny, l4_nz = tm.terrain_normal(l4_xs, l4_ys)
+    add_batch(
+        pos=np.column_stack([l4_xs, l4_ys, l4_zs]),
+        normal=np.column_stack([l4_nx, l4_ny, l4_nz]),
+        typ=0, lod=4,
+        height=np.concatenate([in_h, out_h]),
+        width=np.concatenate([in_w, out_w]),
+        bend=rng.uniform(-0.16, 0.16, len(l4_xs)),
+        color_tier=patch_color_tier(l4_xs, l4_ys, jitter_prob=0.0),
+        clump_id=np.arange(next_clump, next_clump + len(l4_xs)),
+        brush_id=rng.integers(0, 10, len(l4_xs)),
+        dir_xy=np.column_stack([np.concatenate([in_dx, out_dx]), np.concatenate([in_dy, out_dy])]),
+    )
+    next_clump += len(l4_xs)
+
+    # 6. FAR RING BROAD GROUND WASHES (type=2, lod=4, r in [320m, 3800m])
+    # Oriented smoothly broadside around 360 deg so far ridges NEVER foreshorten into blocky squares!
+    n_far = 720
+    ang = rng.uniform(0.0, 2.0 * math.pi, n_far)
+    rad = np.exp(rng.uniform(math.log(320.0), math.log(3800.0), n_far))
+    fxs, fys = rad * np.cos(ang), rad * np.sin(ang)
+    fzs = tm.terrain_height(fxs, fys)
+    fnx, fny, fnz = tm.terrain_normal(fxs, fys)
+    f_tilt = rng.uniform(-0.10, 0.10, n_far)
+    f_dx = -np.sin(ang + f_tilt)
+    f_dy = np.cos(ang + f_tilt)
+    add_batch(
+        pos=np.column_stack([fxs, fys, fzs]),
+        normal=np.column_stack([fnx, fny, fnz]),
+        typ=2, lod=4,
+        height=rad * rng.uniform(0.28, 0.52, n_far),
+        width=rad * rng.uniform(0.085, 0.155, n_far),
+        bend=rng.uniform(-0.12, 0.12, n_far),
+        color_tier=patch_color_tier(fxs, fys, jitter_prob=0.0),
+        clump_id=np.arange(next_clump, next_clump + n_far),
+        brush_id=rng.integers(0, 10, n_far),
+        dir_xy=np.column_stack([f_dx, f_dy]),
+    )
+    next_clump += n_far
+
+    # 7. WHITE WILDFLOWERS (type=3)
+    cluster_centers = [
+        (-1.28, -0.45),
+        (1.35, -2.10), (-2.6, 2.8), (3.4, 1.9), (-4.8, -1.8), (5.5, 6.2), (-7.5, 9.0),
+        (-8.0, -5.6), (-12.5, -6.4), (-16.2, -5.2), (-21.0, -6.5), (-25.5, -5.4), (-29.0, -6.8),
+        (-14.0, -3.5), (-23.0, -8.2), (-33.0, -5.8),
+        (11.0, -8.0), (-11.0, 14.0), (16.5, 11.0), (-18.0, -14.0), (22.0, -18.0),
+        (9.0, 21.0), (-26.0, 18.0), (34.0, 6.0), (-8.5, -22.0), (28.0, 29.0),
+        (-35.0, -28.0), (42.0, -15.0), (-45.0, 32.0), (18.0, -38.0), (-22.0, 44.0),
+    ]
+    fl_pos, fl_h, fl_w, fl_cid, fl_bid = [], [], [], [], []
+    for cx, cy in cluster_centers:
+        cid = next_clump; next_clump += 1
+        k_fl = int(rng.integers(4, 8))
+        for _ in range(k_fl):
+            fx = cx + rng.normal(0.0, 0.22)
+            fy = cy + rng.normal(0.0, 0.22)
+            fz = float(tm.terrain_height(fx, fy)) + rng.uniform(0.34, 0.48)
+            fl_pos.append((fx, fy, fz))
+            sz = rng.uniform(0.045, 0.072)
+            fl_h.append(sz); fl_w.append(sz); fl_cid.append(cid); fl_bid.append(int(rng.integers(0, 8)))
+    fl_pos = np.array(fl_pos, dtype=np.float64)
+    add_batch(
+        pos=fl_pos, normal=np.tile(np.array([0.0, 0.0, 1.0]), (len(fl_pos), 1)),
+        typ=3, lod=0, height=fl_h, width=fl_w,
+        bend=rng.uniform(0.25, 0.55, len(fl_pos)),
+        color_tier=np.full(len(fl_pos), 2, dtype=np.int8),
+        clump_id=fl_cid, brush_id=fl_bid,
+    )
+
+    # 8. LONE TREE AT (210, 210) (14.5m tall!)
+    tx, ty = 210.0, 210.0
+    tz = float(tm.terrain_height(tx, ty))
+    n_tr = 32
+    tr_z = tz + np.linspace(0.5, 7.6, n_tr)
+    tr_ang = rng.uniform(0.0, 2.0 * math.pi, n_tr)
+    add_batch(
+        pos=np.column_stack([tx + 0.65 * np.cos(tr_ang), ty + 0.65 * np.sin(tr_ang), tr_z]),
+        normal=np.column_stack([np.cos(tr_ang), np.sin(tr_ang), np.zeros(n_tr)]),
+        typ=4, lod=2, height=rng.uniform(2.2, 3.6, n_tr), width=rng.uniform(1.0, 1.5, n_tr),
+        bend=np.zeros(n_tr), color_tier=np.ones(n_tr, dtype=np.int8),
+        clump_id=np.full(n_tr, next_clump), brush_id=rng.integers(0, 10, n_tr),
+    )
+    next_clump += 1
+
+    lobes = [
+        ( 0.0,  0.0, 10.6, 6.4, 5.8, 4.1, 80),
+        (-4.8,  2.2,  8.9, 4.8, 4.5, 3.3, 52),
+        ( 5.0, -1.8,  9.2, 5.0, 4.6, 3.4, 52),
+        ( 0.9,  1.8, 12.6, 4.2, 4.0, 2.7, 42),
+    ]
+    sun = pal.SKIES[1]["sun_dir"]
+    sun = sun / np.linalg.norm(sun)
+    c_pos, c_norm, c_tier, c_h, c_w, c_cid = [], [], [], [], [], []
+    for ox, oy, oz, sx, sy, sz, count in lobes:
+        cid = next_clump; next_clump += 1
+        u = rng.uniform(-1.0, 1.0, count)
+        th = rng.uniform(0.0, 2.0 * math.pi, count)
+        st = np.sqrt(1.0 - u * u)
+        nx, ny, nz = st * np.cos(th), st * np.sin(th), u
+        px, py, pz = tx + ox + sx * nx, ty + oy + sy * ny, tz + oz + sz * nz
+        ndotl = nx * sun[0] + ny * sun[1] + nz * sun[2]
+        tier = np.where(ndotl > 0.22, 2, np.where(ndotl < -0.15, 0, 1))
+        c_pos.append(np.column_stack([px, py, pz]))
+        c_norm.append(np.column_stack([nx, ny, nz]))
+        c_tier.append(tier)
+        c_h.append(rng.uniform(3.2, 5.4, count))
+        c_w.append(rng.uniform(2.2, 3.8, count))
+        c_cid.append(np.full(count, cid))
+    add_batch(
+        pos=np.vstack(c_pos), normal=np.vstack(c_norm), typ=5, lod=2,
+        height=np.concatenate(c_h), width=np.concatenate(c_w),
+        bend=np.zeros(sum(l[6] for l in lobes)),
+        color_tier=np.concatenate(c_tier), clump_id=np.concatenate(c_cid),
+        brush_id=rng.integers(0, 10, sum(l[6] for l in lobes)),
+    )
+
+    # 9. SKY DOME STROKES (type=6, R = 4800m)
+    R_SKY = 4800.0
+    n_sky = 1600
+    u_elev = rng.random(n_sky)
+    elev_deg = 90.0 * (u_elev ** 1.35) - 2.0
+    az_deg = rng.uniform(0.0, 360.0, n_sky)
+    el, az = np.radians(elev_deg), np.radians(az_deg)
+    sx, sy, sz = R_SKY * np.cos(el) * np.cos(az), R_SKY * np.cos(el) * np.sin(az), R_SKY * np.sin(el)
+    elev_frac = np.clip(elev_deg / 90.0, 0.0, 1.0)
+    add_batch(
+        pos=np.column_stack([sx, sy, sz]),
+        normal=np.column_stack([-sx / R_SKY, -sy / R_SKY, -sz / R_SKY]),
+        typ=6, lod=2,
+        height=R_SKY * rng.uniform(0.24, 0.44, n_sky) * (1.22 - 0.35 * elev_frac),
+        width=R_SKY * rng.uniform(0.055, 0.115, n_sky) * (0.82 + 0.50 * elev_frac),
+        bend=rng.uniform(-0.12, 0.12, n_sky),
+        color_tier=np.ones(n_sky, dtype=np.int8),
+        clump_id=np.full(n_sky, next_clump),
+        brush_id=rng.integers(0, 10, n_sky),
+        dir_xy=np.column_stack([az, el]), aux=el,
+    )
+    next_clump += 1
+
+    # 10. BOLD PAINTERLY CLOUDS (type=7, R = 4500m) — Item 12 Zero Stair-Stepping Fix:
+    # Build EVERY cloud cluster directly in the exact sphere tangent basis (T_along, T_across) that
+    # stroke_engine.py uses (azimuth below 45 deg -> world +X wind above 70 deg), so every cumulus stroke
+    # lies PARALLEL to the cloud silhouette at ALL elevations (never cross-grain bar-chart steps!).
+    R_CLD = 4500.0
+    cloud_defs = [
+        (118.0, 14.5, 22.0, 5.2, 68),
+        (152.0, 22.0, 16.0, 4.0, 45),
+        ( 86.0, 19.0, 18.0, 4.2, 48),
+        ( 15.0, 16.0, 24.0, 5.5, 60),
+        ( 48.0, 26.0, 20.0, 5.0, 50),
+        (-28.0, 18.0, 22.0, 4.8, 52),
+        (-85.0, 17.0, 26.0, 5.6, 65),
+        (-102.0, 42.0, 24.0, 7.5, 58),
+        (-76.0, 60.0, 22.0, 6.8, 52),
+        (-145.0, 20.0, 22.0, 5.0, 52),
+        (188.0, 13.0, 20.0, 4.2, 45),
+        ( 32.0, 72.0, 26.0, 6.4, 52),
+        (210.0, 68.0, 26.0, 7.8, 52),
+    ]
+    cl_pos, cl_norm, cl_tier, cl_h, cl_w, cl_cid, cl_bid, cl_dxy, cl_aux = [], [], [], [], [], [], [], [], []
+    for caz, cel, saz, sel, cnt in cloud_defs:
+        cid = next_clump; next_clump += 1
+        az0, el0 = math.radians(caz), math.radians(cel)
+        n0 = np.array([math.cos(el0) * math.cos(az0), math.cos(el0) * math.sin(az0), math.sin(el0)], dtype=np.float64)
+        # Exact tangent along stroke direction (matches stroke_engine.py Gram-Schmidt blend 45->70 deg!)
+        t_az = np.array([-math.sin(az0), math.cos(az0), 0.0], dtype=np.float64)
+        w_vec = np.array([1.0, 0.0, 0.0], dtype=np.float64)
+        t_w = w_vec - np.dot(w_vec, n0) * n0
+        t_w /= (np.linalg.norm(t_w) + 1e-8)
+        w_zen = float(tm.smoothstep(45.0, 70.0, cel))
+        if np.dot(t_az, t_w) < 0.0:
+            t_az = -t_az
+        t_along = (1.0 - w_zen) * t_az + w_zen * t_w
+        t_along /= (np.linalg.norm(t_along) + 1e-8)
+        # t_up points "upward / brighter cumulus top" orthogonal to n0 and t_along
+        t_up = np.cross(n0, t_along)
+        if t_up[2] < 0.0:
+            t_up = -t_up
+        t_up /= (np.linalg.norm(t_up) + 1e-8)
+
+        # Angular half-extents in radians along (t_along, t_up)
+        ang_u = math.radians(saz) * 0.62
+        ang_v = math.radians(sel) * 0.68
+        sub_lobes = [(0.0, 0.14, 0.62, 0.68), (-0.42, -0.10, 0.45, 0.46), (0.44, -0.06, 0.48, 0.50)]
+        for k in range(cnt):
+            is_fly = (k >= int(cnt * 0.88))
+            if is_fly:
+                u, v = rng.uniform(0.58, 1.32), rng.uniform(-0.30, 0.30)
+                tier = 2
+                slen, swid = R_CLD * rng.uniform(0.14, 0.26), R_CLD * rng.uniform(0.016, 0.032)
+            else:
+                lo_x, lo_y, lo_rx, lo_ry = sub_lobes[k % len(sub_lobes)]
+                ang_l, rr_l = rng.uniform(0.0, 2.0 * math.pi), math.sqrt(rng.uniform(0.0, 1.0))
+                u, v = lo_x + rr_l * lo_rx * math.cos(ang_l), lo_y + rr_l * lo_ry * math.sin(ang_l)
+                if v < -0.35:
+                    v = -0.35 + (v + 0.35) * 0.35
+                is_dark = (v < -0.10)
+                if is_dark:
+                    u = float(np.clip(u * 0.78, -0.58, 0.52))
+                tier = 0 if is_dark else 2
+                slen = R_CLD * rng.uniform(0.11, 0.20 if is_dark else 0.24) * (1.0 - 0.22 * abs(u))
+                swid = R_CLD * rng.uniform(0.040, 0.068 if is_dark else 0.088) * (1.0 - 0.18 * abs(u))
+
+            # Project tangent offset smoothly onto sky sphere
+            p_dir = n0 + (u * ang_u) * t_along + (v * ang_v) * t_up
+            p_dir /= (np.linalg.norm(p_dir) + 1e-8)
+            if p_dir[2] < math.sin(math.radians(4.0)):
+                p_dir[2] = math.sin(math.radians(4.0))
+                p_dir /= (np.linalg.norm(p_dir) + 1e-8)
+            px, py, pz = R_CLD * p_dir[0], R_CLD * p_dir[1], R_CLD * p_dir[2]
+            el_k = math.asin(float(np.clip(p_dir[2], -1.0, 1.0)))
+            az_k = math.atan2(float(p_dir[1]), float(p_dir[0]))
+            cl_pos.append((px, py, pz)); cl_norm.append((-p_dir[0], -p_dir[1], -p_dir[2]))
+            cl_tier.append(tier); cl_h.append(slen); cl_w.append(swid)
+            cl_cid.append(cid); cl_bid.append(int(rng.integers(0, 10)))
+            cl_dxy.append((az_k, el_k)); cl_aux.append(1.0 if is_fly else 0.0)
+    add_batch(
+        pos=cl_pos, normal=cl_norm, typ=7, lod=2, height=cl_h, width=cl_w,
+        bend=rng.uniform(-0.12, 0.12, len(cl_pos)), color_tier=cl_tier,
+        clump_id=cl_cid, brush_id=cl_bid, dir_xy=cl_dxy, aux=cl_aux,
+    )
+
+    # 11. WESTERN SEA LINE (type=8, West only!)
+    n_sea = 42
+    s_az = np.radians(np.linspace(156.0, 204.0, n_sea))
+    s_el = np.radians(rng.uniform(-0.30, 0.05, n_sea))
+    R_SEA = 4200.0
+    add_batch(
+        pos=np.column_stack([R_SEA * np.cos(s_el) * np.cos(s_az), R_SEA * np.cos(s_el) * np.sin(s_az), R_SEA * np.sin(s_el)]),
+        normal=np.column_stack([-np.cos(s_az), -np.sin(s_az), np.zeros(n_sea)]),
+        typ=8, lod=2, height=np.full(n_sea, 320.0), width=np.full(n_sea, 26.0),
+        bend=np.zeros(n_sea), color_tier=np.full(n_sea, 2, dtype=np.int8),
+        clump_id=np.full(n_sea, next_clump), brush_id=rng.integers(0, 10, n_sea),
+        dir_xy=np.column_stack([s_az, s_el]),
+    )
+
+    merged = {k: np.concatenate(v, axis=0) for k, v in records.items()}
+    N = len(merged["type"])
+    merged["id"] = np.arange(N, dtype=np.int32)
+
+    rng_id = np.random.default_rng(987654321)
+    merged["rand_color"] = rng_id.uniform(-1.0, 1.0, N).astype(np.float32)
+    merged["rand_size"] = rng_id.uniform(0.86, 1.16, N).astype(np.float32)
+    merged["rand_angle"] = rng_id.uniform(-1.0, 1.0, N).astype(np.float32)
+    merged["breath_dx"] = rng_id.uniform(-1.0, 1.0, (N, 3)).astype(np.float32)
+    merged["breath_dy"] = rng_id.uniform(-1.0, 1.0, (N, 3)).astype(np.float32)
+    merged["breath_da"] = rng_id.uniform(-2.0, 2.0, (N, 3)).astype(np.float32)
+    # Section 7.8.2 permanent per-anchor wind response lag (±1-2 frames) & blade stiffness (never changes across frames!)
+    merged["wind_lag"] = rng_id.uniform(-0.14, 0.14, N).astype(np.float32)
+    merged["wind_stiff"] = rng_id.uniform(0.82, 1.20, N).astype(np.float32)
+
+    out_path = os.path.join(ROOT, "blender_stage", "anchors", "world_anchors.npz")
+    np.savez_compressed(out_path, **merged)
+    print(f"=== Generated {N} world-fixed stroke anchors -> {out_path} ===")
+    return out_path
+
+
+def main():
+    t0 = time.time()
+    clear_scene()
+    add_orientation_marker()
+
+    terrain_obj = build_terrain_mesh()
+    trunk_obj, can_obj = build_lone_tree()
+    sea_obj = build_sea_line()
+
+    # Apply stepped 3-tier + synced cloud shadow + soft horizon materials (Sky 1, frame 0 default)
+    sky1 = pal.get_sky(1)
+    mat_terrain = make_3tier_material(
+        "Mat_Terrain_3Tier",
+        pal.GRASS_BRIGHT, pal.GRASS_MID, pal.GRASS_DARK * 0.84 + pal.MOON_BLUE * 0.16,
+        sky1["horizon"], sky1["sun_dir"],
+        fog_start=55.0, fog_far=2200.0, max_fog=0.985,
+        enable_cloud_shadows=True, frame_idx=0,
+        t_mid=0.558, t_bright=0.602,
+    )
+    mat_trunk = make_flat_material("Mat_Tree_Trunk", pal.TREE_TRUNK, sky1["horizon"], fog_far=1400.0, max_fog=0.72)
+    mat_canopy = make_3tier_material(
+        "Mat_Tree_Canopy_3Tier",
+        pal.CANOPY_BRIGHT, pal.CANOPY_MID, pal.CANOPY_DARK,
+        sky1["horizon"], sky1["sun_dir"],
+        fog_start=60.0, fog_far=1400.0, max_fog=0.72,
+        enable_cloud_shadows=False, t_mid=-0.10, t_bright=0.28,
+    )
+    mat_sea = make_flat_material("Mat_Western_SeaLine", sky1["sea_line"], None)
+
+    terrain_obj.data.materials.append(mat_terrain)
+    trunk_obj.data.materials.append(mat_trunk)
+    can_obj.data.materials.append(mat_canopy)
+    sea_obj.data.materials.append(mat_sea)
+
+    # Restore online-sourced CC0 grey-blockout characters (user instruction 2026-11-26: '临时恢复人物灰模，但是不要自己建，建议网上找')
+    from blockout_characters import build_all_blockout_characters
+    build_all_blockout_characters()
+    setup_world_sky(1)
+    cam_obj = build_animated_camera()
+
+    blend_path = os.path.join(ROOT, "blender_stage", "world.blend")
+    bpy.ops.wm.save_as_mainfile(filepath=blend_path)
+    print(f"Saved {blend_path}")
+
+    if "--skip-checks" not in sys.argv:
+        render_stage1_checks(cam_obj)
+    generate_world_anchors()
+
+    print(f"Stage 1 world rebuild completed in {time.time() - t0:.1f}s")
+
+
+if __name__ == "__main__":
+    if "--anchors-only" in sys.argv:
+        generate_world_anchors()
+    else:
+        main()
+

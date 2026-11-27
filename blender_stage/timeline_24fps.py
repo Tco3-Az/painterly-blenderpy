@@ -1,0 +1,516 @@
+"""24fps-Native Cuts, Camera Pace & Moving-Camera-on-Ones Timeline Engine
+Implements ALL constraints & designs from chorus1_cuts_handoff_001.md + chorus1_revision_02_001.md:
+  1. ZERO abrupt braking before cuts (only naturally slow F4a ascent / F5a gaze ease gently).
+  2. Moving cameras run ON ONES (24fps, max rotation <= 4.6 deg/frame <= 5 deg),
+     while static shots & world content (grass wind wave, breathing cycle, character poses)
+     run STRICTLY ON TWOS (every unique drawing held for EXACTLY 2 frames — ZERO 1f or 3f holds!).
+  3. Forward-only cuts: ZERO previous-shot pixels ever appear after a cut boundary!
+  4. All 17 shot boundaries land on EVEN 24fps frames with cut-to-beat error <= 0.92f (F6a->F6b = 0.00f!).
+  5. Transition budget strictly <= 2 per technique across Segment 05:
+       - 节拍撞停 (Beat Impact Stop): 2 (F1b->F1c, F2->F3a)
+       - 带速硬切 (Speed Hard Cut):   2 (F1a->F1b, F6a->F6b)
+       - 抽象度溶解 (Abstraction Diss): 2 (F1c->F2, F4a->F4b)
+       - 一笔扫过 (Single Brush Wipe): 1 (F3a->F3b)
+       - 形状匹配 (Shape Match):       2 (F3b->F4a, F4b->F5a)
+       - 色面过渡 (Color-Field Cut):   1 (F5d->F6a)
+  6. Supports per-cut Candidate A / Candidate B overrides for Section 4 side-by-side comparison tests.
+"""
+import math
+import numpy as np
+import terrain_math as tm
+
+FPS_24 = 24
+BPM = 130.0
+BEAT_SEC = 60.0 / BPM
+FRAMES24_PER_BEAT = FPS_24 * BEAT_SEC  # 11.0769230769...
+TOTAL_FRAMES_24 = 708  # 29.500s (64 beats = 29.538s -> -0.92f, EVEN so 100% pure 2-frame holds!)
+
+# (shot_id, shot_group, f24_start, f24_end, cam_on_ones, special_mode, beat_start, beat_end)
+# Every boundary is EVEN -> every shot length is EVEN -> ZERO 1-frame or 3-frame holds!
+SHOTS_24 = [
+    ("05-01a", "F1",   0,  22, True,  "f1a_pitch_down",    0.0,  2.0),  # 22f (-0.15f @ Beat 2)
+    ("05-01b", "F1",  22,  66, True,  "f1b_skim_const",    2.0,  6.0),  # 44f (-0.46f @ Beat 6)
+    ("05-01c", "F1",  66,  88, False, "f1c_still_diss",    6.0,  8.0),  # 22f (-0.62f @ Beat 8)
+    ("05-02",  "F2",  88, 132, True,  "f2_roll_accel",     8.0, 12.0),  # 44f (-0.92f @ Beat 12)
+    ("05-03a", "F3", 132, 156, False, "f3a_still_petal",  12.0, 14.0),  # 24f (+0.92f @ Beat 14)
+    ("05-03b", "F3", 156, 178, False, "f3b_hat_hold",     14.0, 16.0),  # 22f (+0.77f @ Beat 16)
+    ("05-04a", "F4", 178, 276, True,  "f4a_ascent",       16.0, 25.0),  # 98f (-0.92f @ Beat 25)
+    ("05-04b", "F4", 276, 354, False, "f4b_hand_pov",     25.0, 32.0),  # 78f (-0.46f @ Beat 32)
+    ("05-05a", "F5", 354, 516, False, None,               32.0, 46.5),  # 162f (+0.92f @ Beat 46.5)
+    ("05-05b", "F5", 516, 520, False, "f5_petal_macro",   46.5, 47.0),  # 4f (-0.62f @ Beat 47.0)
+    ("05-05c", "F5", 520, 526, False, "grey_placeholder", 47.0, 47.5),  # 6f (-0.15f @ Beat 47.5)
+    ("05-05d", "F5", 526, 532, False, "f5_sky_tail",      47.5, 48.0),  # 6f (+0.31f @ Beat 48.0)
+    ("05-06a", "F6", 532, 648, True,  "f6a_tilt_const",   48.0, 58.5),  # 116f (0.00f @ Beat 58.5!)
+    ("05-06b", "F6", 648, 654, False, "f6_ink_macro",     58.5, 59.0),  # 6f (+0.46f @ Beat 59.0)
+    ("05-06c", "F6", 654, 660, False, "f6_tip_macro",     59.0, 59.5),  # 6f (+0.92f @ Beat 59.5)
+    ("05-06d", "F6", 660, 664, False, "grey_placeholder", 59.5, 60.0),  # 4f (-0.62f @ Beat 60.0)
+    ("05-06e", "F6", 664, 708, False, "f6_freeze",        60.0, 64.0),  # 44f (-0.92f @ Beat 64.0)
+]
+
+CUT_START_FRAMES_24 = set(s[2] for s in SHOTS_24)
+
+# Exact 24fps anchor frames matching Storyboard 018/019 & self_review_frames.py timestamps
+ANCHOR_FRAMES_24 = {
+    1: 78,   # 3.25s: 05-01c still panorama (Amy in East hollow, empty West hollow, ZERO smear)
+    2: 44,   # 1.83s: 05-01b constant-speed horizontal skim (broad strokes, crisp horizon)
+    3: 138,  # 5.75s: 05-03a 100% still crisp zero-roll light collared shirt shoulder + white petal
+    4: 220,  # 9.17s: 05-04a mid-ascent overhead (slim male lying flat East hollow + empty West hollow)
+    5: 460,  # 19.17s: 05-05a white-night upward framing grass + crisp dark-rimmed blue ink drops & petals
+    6: 676,  # 28.17s: 05-06e frozen +60 deg night sky (NO cam smear, clustered ink drops + bottom grass tips)
+}
+
+
+def get_shot_record_24(f24: int):
+    f24 = int(np.clip(f24, 0, TOTAL_FRAMES_24 - 1))
+    for rec in SHOTS_24:
+        if rec[2] <= f24 < rec[3]:
+            return rec
+    return SHOTS_24[-1]
+
+
+def is_unique_render_frame_24(f24: int, cut_overrides=None) -> bool:
+    """Moving-camera shots render EVERY 24fps frame (on 1s); static shots render ONLY even frames (held 2f)!"""
+    rec = get_shot_record_24(f24)
+    cam_on_ones = rec[4]
+    if cam_on_ones:
+        return True
+    return ((f24 - rec[2]) % 2) == 0
+
+
+def canonical_render_frame_24(f24: int, cut_overrides=None) -> int:
+    """Return the rendered frame index that owns display frame f24 (self if on-1s or even on-2s, else f24-1)."""
+    rec = get_shot_record_24(f24)
+    if rec[4]:
+        return f24
+    return rec[2] + ((f24 - rec[2]) // 2) * 2
+
+
+def get_shot_info_24(f24: int, cut_overrides=None) -> dict:
+    """Return unified shot info dict compatible with stroke_engine / wind_and_floaters / blockout_characters."""
+    ov = cut_overrides or {}
+    f24 = int(np.clip(f24, 0, TOTAL_FRAMES_24 - 1))
+    shot_id, shot_group, fs, fe, cam_on_ones, smode, b0, b1 = get_shot_record_24(f24)
+
+    # Effective frame index for camera vs content (content strictly held on twos -> f24 // 2!)
+    eff_cam_f24 = f24 if cam_on_ones else (fs + ((f24 - fs) // 2) * 2)
+    local_f24 = eff_cam_f24 - fs
+    shot_len = max(1, fe - fs)
+    u_shot = float(local_f24) / float(max(shot_len - 1, 1))
+    global_beat = b0 + (b1 - b0) * (float(local_f24) / float(shot_len))
+    content_f12 = f24 // 2
+
+    # Map local_beat cleanly into original shot-group beat numbering so palette / floaters / props match seamlessly!
+    group_b0 = {"F1": 0.0, "F2": 8.0, "F3": 12.0, "F4": 16.0, "F5": 32.0, "F6": 48.0}[shot_group]
+    local_beat = global_beat - group_b0
+
+    sky_a, sky_b, sky_blend = 1, 1, 0.0
+    wind_state = "gale"
+    abstraction = 0.0
+    cloud_speed = 1.0
+    is_grey = (smode == "grey_placeholder")
+    freeze_ref_f24 = None
+    dissolve_east = False
+    wipe_spec = None  # optional dict for single dry-brush wipe BEFORE cut!
+
+    if shot_id == "05-01a":
+        # Pitching down sky -> horizon, accelerating smoothly into Beat 2 cut!
+        wind_state = "gale"
+        abstraction = 0.20 + 0.36 * (u_shot ** 1.6)
+        if ov.get("cut1_f1a_f1b", "A") == "B" and (fe - f24) <= 2:
+            # Candidate B (拖影帧接力): peak relay streak on last 2 frames before Beat 2!
+            abstraction = 0.82
+
+    elif shot_id == "05-01b":
+        # Constant-speed pure low-altitude horizontal skim (full chorus energy, 60-80% broad horizontal strokes!)
+        wind_state = "gale"
+        abstraction = 0.68
+        if ov.get("cut1_f1a_f1b", "A") == "B" and (f24 - fs) < 2:
+            abstraction = 0.84
+        # Beat Impact Stop (Candidate A) ramps last 2-4 frames cleanly to peak dry-brush streak right before Beat 6!
+        if ov.get("cut2_f1b_f1c", "A") == "A":
+            if (fe - f24) <= 2:
+                abstraction = 0.86
+            elif (fe - f24) <= 4:
+                abstraction = 0.78
+        else:
+            # Candidate B (一笔扫过): wide sunlit-meadow brush wipe on last 4 frames before Beat 6!
+            rem = fe - f24
+            if rem <= 4:
+                step = (4 - rem) // 2  # 0 on -4/-3, 1 on -2/-1 (pure 2-frame steps!)
+                wipe_spec = {"target_f24": 66, "progress": 0.42 if step == 0 else 0.84, "dir_x": +1.0, "seed": 112}
+
+    elif shot_id == "05-01c":
+        # 100% STILL clean panorama (Anchor 1 at f24=78)! ZERO braking blur!
+        wind_state = "gale"
+        abstraction = 0.0
+        # Candidate A (抽象度溶解 #1): genuine eastward wind-brush dissolve over last 6 frames (3 x 2f steps) before Beat 8!
+        if ov.get("cut3_f1c_f2", "A") == "A":
+            rem = fe - eff_cam_f24  # even: 6, 4, 2 for last 3 pairs
+            if rem <= 6:
+                abstraction = {6: 0.38, 4: 0.72, 2: 0.96}.get(rem, 0.0)
+                dissolve_east = True
+
+    elif shot_id == "05-02":
+        # Upward grass-framed sky rotating smoothly on 1s (max 4.23 deg/f <= 5 deg), carrying speed into Beat 12!
+        wind_state = "gale"
+        abstraction = 0.0
+        # Resolve cleanly out of F1c eastward dissolve on first 2 frames (ZERO F1c pixels!)
+        if ov.get("cut3_f1c_f2", "A") == "A" and (f24 - fs) < 2:
+            abstraction = 0.42
+        # Candidate A (节拍撞停 #2): peak rotational streaks on last 2 frames right into Beat 12!
+        if ov.get("cut4_f2_f3a", "A") == "A":
+            if (fe - f24) <= 2:
+                abstraction = 0.76
+            elif (fe - f24) <= 4:
+                abstraction = 0.50
+        else:
+            # Candidate B (一笔扫过): dry-brush wipe over last 4 frames before Beat 12
+            rem = fe - f24
+            if rem <= 4:
+                step = (4 - rem) // 2
+                wipe_spec = {"target_f24": 132, "progress": 0.42 if step == 0 else 0.84, "dir_x": -1.0, "seed": 212}
+
+    elif shot_id == "05-03a":
+        # 100% STILL, ZERO ROLL crisp shoulder/collar + hovering white petal (Anchor 3 at f24=138)!
+        wind_state = "stopped"
+        abstraction = 0.0
+        # Candidate A (一笔扫过 #1): single bold dry-brush stroke in F3b sunlit color sweeps across last 6f (3 x 2f steps)!
+        if ov.get("cut5_f3a_f3b", "A") == "A":
+            rem = fe - eff_cam_f24  # 6, 4, 2
+            if rem <= 6:
+                prog = {6: 0.30, 4: 0.66, 2: 0.94}.get(rem, 0.0)
+                wipe_spec = {"target_f24": 156, "progress": prog, "dir_x": -1.0, "seed": 314}
+
+    elif shot_id == "05-03b":
+        # 100% STILL crisp low camera showing Cel white pleated skirt & straw hat with cream ribbon!
+        wind_state = "stopped"
+        abstraction = 0.0
+
+    elif shot_id == "05-04a":
+        # Shape Match #1 (West hollow == straw hat!) -> slow gentle ascent to 8m -> static dissolve #2!
+        wind_state = "aftermath"
+        abstraction = 0.0
+        # Last 6 frames before Beat 25 cut (f24 = 270..275): Abstraction Dissolve #2 (static camera at 8m!)
+        rem = fe - f24
+        if rem <= 6:
+            step = (6 - rem) // 2  # 0, 1, 2
+            abstraction = [0.38, 0.72, 0.96][min(step, 2)]
+            dissolve_east = True
+
+    elif shot_id == "05-04b":
+        # Storyboard 018 static subjective upward POV: pale slim male hand + light cuff approaches stationary lens!
+        wind_state = "aftermath"
+        abstraction = 0.32 if (eff_cam_f24 - fs) < 2 else 0.0
+
+    elif shot_id == "05-05a":
+        wind_state = "stopped"
+        cloud_speed = 0.35
+        b = local_beat
+        if b < 1.65:
+            sky_a, sky_b, sky_blend = 1, 1, 0.0
+        elif b < 2.35:
+            sky_a, sky_b, sky_blend = 1, 2, float(tm.smoothstep(1.65, 2.35, b))
+            abstraction = 0.45 * math.sin(math.pi * sky_blend)
+        elif b < 3.65:
+            sky_a, sky_b, sky_blend = 2, 2, 0.0
+        elif b < 4.35:
+            sky_a, sky_b, sky_blend = 2, 3, float(tm.smoothstep(3.65, 4.35, b))
+            abstraction = 0.45 * math.sin(math.pi * sky_blend)
+        elif b < 5.65:
+            sky_a, sky_b, sky_blend = 3, 3, 0.0
+        elif b < 6.35:
+            sky_a, sky_b, sky_blend = 3, 4, float(tm.smoothstep(5.65, 6.35, b))
+            abstraction = 0.45 * math.sin(math.pi * sky_blend)
+        elif b < 12.0:
+            sky_a, sky_b, sky_blend = 4, 4, 0.0
+        else:
+            sky_a, sky_b, sky_blend = 4, 5, float(tm.smoothstep(12.0, 14.5, b))
+
+    elif shot_id in ("05-05b", "05-05c", "05-05d"):
+        sky_a, sky_b, sky_blend = 5, 5, 0.0
+        wind_state = "stopped"
+        cloud_speed = 0.2
+
+    elif shot_id == "05-06a":
+        sky_a, sky_b, sky_blend = 5, 5, 0.0
+        wind_state = "stopped"
+        cloud_speed = 0.25
+
+    elif shot_id in ("05-06b", "05-06c", "05-06d"):
+        sky_a, sky_b, sky_blend = 5, 5, 0.0
+        wind_state = "stopped"
+        cloud_speed = 0.0
+
+    elif shot_id == "05-06e":
+        sky_a, sky_b, sky_blend = 5, 5, 0.0
+        wind_state = "stopped"
+        cloud_speed = 0.0
+        freeze_ref_f24 = 647  # exact final +60 deg frame of F6a (with camera smear stripped in renderer!)
+
+    return {
+        "frame_idx_24": f24,
+        "eff_cam_f24": eff_cam_f24,
+        "content_f12": content_f12,
+        "shot_id": shot_id,
+        "shot": shot_group,
+        "local_f24": local_f24,
+        "local_f": local_f24 / 2.0,
+        "shot_len_24": shot_len,
+        "global_beat": global_beat,
+        "local_beat": local_beat,
+        "cam_on_ones": cam_on_ones,
+        "sky_a": sky_a,
+        "sky_b": sky_b,
+        "sky_blend": sky_blend,
+        "wind_state": wind_state,
+        "abstraction": abstraction,
+        "cloud_speed": cloud_speed,
+        "is_grey_placeholder": is_grey,
+        "special_mode": smode,
+        "freeze_ref_f24": freeze_ref_f24,
+        "freeze_ref_frame": (freeze_ref_f24 // 2) if freeze_ref_f24 is not None else None,
+        "dissolve_east": dissolve_east,
+        "wipe_spec": wipe_spec,
+        "is_cut_start": (f24 == fs),
+    }
+
+
+def get_camera_pose_24(f24: int, cut_overrides=None) -> dict:
+    """Evaluate exact 24fps camera pose (on 1s when moving, dead-still on 2s when static; ZERO abrupt braking!)."""
+    ov = cut_overrides or {}
+    info = get_shot_info_24(f24, cut_overrides=ov)
+    sid = info["shot_id"]
+    lf = float(info["local_f24"])
+    slen = float(info["shot_len_24"])
+    u = float(np.clip(lf / max(slen - 1.0, 1.0), 0.0, 1.0))
+    b = info["local_beat"]
+
+    if sid == "05-01a":
+        # Stationary elevated camera pitching smoothly DOWN from blue sky (+34 deg) to meadow horizon (-5 deg),
+        # accelerating smoothly into Beat 2 cut (max step 3.01 deg/f <= 5 deg, ZERO 27m dive smash!).
+        x, y = -46.0, -10.5
+        z = float(tm.terrain_height(x, y)) + 4.8
+        pos = np.array([x, y, z], dtype=np.float64)
+        pitch = 34.0 - 39.0 * (0.30 * u + 0.70 * u * u)
+        R = tm.yaw_pitch_roll_matrix(78.0, pitch, 0.0)
+        focal = 24.0
+
+    elif sid == "05-01b":
+        # Constant-speed pure low-altitude horizontal skim (NO yaw/pitch/roll turning, crisp level horizon!)
+        # 80% max speed (~15.3 m/s) across sunlit wind-swept meadow, carrying full speed straight into Beat 6!
+        x = -34.0 + (-6.5 - (-34.0)) * u
+        y = -10.0 + (-4.8 - (-10.0)) * u
+        z = float(tm.terrain_height(x, y)) + 0.45
+        pos = np.array([x, y, z], dtype=np.float64)
+        R = tm.yaw_pitch_roll_matrix(78.0, 3.5, 0.0)
+        focal = 24.0
+
+    elif sid == "05-01c":
+        # 100% STILL clean panorama (Anchor 1): slim male Amy in East hollow + empty West hollow + wide meadow & clouds!
+        x, y = 2.5, -4.0
+        z = float(tm.terrain_height(x, y)) + 1.08
+        pos = np.array([x, y, z], dtype=np.float64)
+        R = tm.yaw_pitch_roll_matrix(126.5, 6.2, 0.0)
+        focal = 26.0
+
+    elif sid == "05-02":
+        # Upward grass-framed sky rotating smoothly counterclockwise on 1s (0 -> 120 deg, max 4.23 deg/f <= 5 deg!),
+        # carrying full rotational speed directly into Beat 12 Beat Impact Stop!
+        x, y = 0.45, -0.20
+        z = float(tm.terrain_height(x, y)) + 0.16
+        pos = np.array([x, y, z], dtype=np.float64)
+        roll = 120.0 * (0.45 * u + 0.55 * u * u)
+        R = tm.yaw_pitch_roll_matrix(20.0, 78.0, roll)
+        focal = 18.0
+
+    elif sid == "05-03a":
+        # 100% STILL, ZERO ROLL crisp close-up (Anchor 3 Item 6):
+        # Light collared shirt shoulder + open collar + pale collarbone in lower third, hovering white petal in clear grass/sky!
+        x, y = 0.74, -0.38
+        z = float(tm.terrain_height(x, y)) + 0.34
+        pos = np.array([x, y, z], dtype=np.float64)
+        R = tm.yaw_pitch_roll_matrix(130.0, -1.0, 0.0)
+        focal = 60.0
+
+    elif sid == "05-03b":
+        # 100% STILL low storyboard camera (0.60m, -35 deg): crisp Cel white linen skirt & woven straw hat with cream ribbon!
+        g_w = float(tm.terrain_height(-0.45, 0.0))
+        pos = np.array([-0.15, -0.58, g_w + 0.60], dtype=np.float64)
+        R = tm.yaw_pitch_roll_matrix(122.0, -35.0, 0.0)
+        focal = 32.0
+
+    elif sid == "05-04a":
+        # Shape Match #1 (Candidate A): Frame 0 places empty West hollow (-0.90, 0) at EXACT straw hat screen pos (633, 284)!
+        # Candidate B: starts centered at (-0.45, 0) without shape-matching straw hat!
+        g_hol = float(tm.terrain_height(-0.90, 0.0))
+        g0 = float(tm.terrain_height(-0.45, 0.0))
+        # Ascend smoothly over Beats 0-7 (f24 = 178..256 -> local_f 0..78), hold 8.0m still on Beats 7-9 (local_f 78..97)
+        t_rise = float(np.clip(lf / 78.0, 0.0, 1.0))
+        te = float(tm.ease_in_out(t_rise))
+        if ov.get("cut6_f3b_f4a", "A") == "A":
+            x0, y0 = -0.86, -0.14
+            z0 = g_hol + 3.10
+        else:
+            x0, y0 = -0.45, 0.0
+            z0 = g0 + 3.10
+        x = x0 + (-0.45 - x0) * te
+        y = y0 + (0.0 - y0) * te
+        z = z0 + ((g0 + 8.0) - z0) * te
+        pos = np.array([x, y, z], dtype=np.float64)
+        yaw = 90.0 - 20.0 * te  # slow 20 deg turn over 78f -> max 0.38 deg/f <= 5 deg!
+        R = tm.yaw_pitch_roll_matrix(yaw, -89.5, 0.0)
+        focal = 28.0
+
+    elif sid == "05-04b":
+        # Storyboard 018 static subjective upward POV matching 05-05a (camera 100% STILL; hand approaches lens on Beat 12-16!)
+        x_cu, y_cu = 0.0, 0.85
+        z_cu = float(tm.terrain_height(x_cu, y_cu)) + 0.22
+        pos = np.array([x_cu, y_cu, z_cu], dtype=np.float64)
+        R = tm.yaw_pitch_roll_matrix(22.0, 78.0, 0.0)
+        focal = 24.0
+
+    elif sid in ("05-05a", "05-05b", "05-05c", "05-05d"):
+        x, y = 0.0, 0.60
+        breath = 0.005 * math.sin(2.0 * math.pi * b / 4.0)
+        z = float(tm.terrain_height(x, y)) + 0.25 + breath
+        pos = np.array([x, y, z], dtype=np.float64)
+        if sid == "05-05b":
+            focal = 65.0
+            R = tm.yaw_pitch_roll_matrix(42.0, 68.0, 0.0)
+        elif sid == "05-05d":
+            focal = 28.0
+            R = tm.yaw_pitch_roll_matrix(42.0, 74.0, 0.0)
+        else:
+            focal = 24.0
+            if b <= 8.0:
+                yaw, pitch = 22.0, 68.0
+            elif b <= 12.0:
+                t = float(tm.ease_in_out((b - 8.0) / 4.0))
+                yaw = 22.0 + 18.0 * t
+                pitch = 68.0 + 6.0 * t
+            else:
+                yaw, pitch = 40.0, 74.0
+            R = tm.yaw_pitch_roll_matrix(yaw, pitch, 0.0)
+
+    elif sid == "05-06a":
+        # Candidate A (匀速带速硬切 #2): gentle 6f ease-in, then CONSTANT speed 0.50 deg/f straight to +60.0 deg at Beat 58.5!
+        # Candidate B: eases out to stop at Beat 58.1 before cutting.
+        x, y = 0.60, 0.90
+        z = float(tm.terrain_height(x, y)) + 0.34
+        pos = np.array([x, y, z], dtype=np.float64)
+        focal = 24.0
+        if ov.get("cut7_f6a_f6b", "A") == "A":
+            # Soft 6-frame quadratic ramp-in, then pure constant speed carrying clean upward momentum into Beat 58.5 cut!
+            n_tot = slen - 1.0  # 115.0
+            n_ramp = 6.0
+            # Integral of v(t): linear ramp 0->v_c on [0, n_ramp], constant v_c on [n_ramp, n_tot]
+            # Total area = 0.5 * v_c * n_ramp + v_c * (n_tot - n_ramp) = v_c * (n_tot - 0.5 * n_ramp) = 56.0
+            v_c = 56.0 / (n_tot - 0.5 * n_ramp)  # ~0.500 deg/frame = 12.0 deg/s = 0.209 rad/s!
+            if lf <= n_ramp:
+                pitch = 4.0 + 0.5 * (v_c / n_ramp) * (lf * lf)
+            else:
+                pitch = 4.0 + 0.5 * v_c * n_ramp + v_c * (lf - n_ramp)
+            pitch = min(60.0, pitch)
+        else:
+            t_q = float(np.clip(lf / max(slen - 6.0, 1.0), 0.0, 1.0))
+            te_q = t_q * t_q * t_q * (10.0 - 15.0 * t_q + 6.0 * t_q * t_q)
+            pitch = min(60.0, 4.0 + 56.0 * te_q)
+        R = tm.yaw_pitch_roll_matrix(-90.0, pitch, 0.0)
+
+    elif sid == "05-06b":
+        x, y = 0.60, 0.90
+        pos = np.array([x, y, float(tm.terrain_height(x, y)) + 0.34], dtype=np.float64)
+        R = tm.yaw_pitch_roll_matrix(-90.0, 58.0, 0.0)
+        focal = 75.0
+
+    elif sid == "05-06c":
+        x, y = 0.65, 0.45
+        pos = np.array([x, y, float(tm.terrain_height(x, y)) + 0.42], dtype=np.float64)
+        R = tm.yaw_pitch_roll_matrix(-95.0, 14.0, 0.0)
+        focal = 65.0
+
+    else:  # 05-06d, 05-06e (frozen at exact +60.0 deg!)
+        x, y = 0.60, 0.90
+        pos = np.array([x, y, float(tm.terrain_height(x, y)) + 0.34], dtype=np.float64)
+        R = tm.yaw_pitch_roll_matrix(-90.0, 60.0, 0.0)
+        focal = 24.0
+
+    return {
+        "pos": pos,
+        "R": R,
+        "focal_mm": float(focal),
+        "sensor_width_mm": 36.0,
+    }
+
+
+def audit_24fps_constraints(cut_overrides=None):
+    """Verify Constraints 2, 3, 5 mathematically: max rotation/frame, beat alignment errors, and static hold lengths!"""
+    # 1. Cut beat alignment
+    max_beat_err = 0.0
+    cut_rows = []
+    for sid, sg, fs, fe, ones, sm, b0, b1 in SHOTS_24:
+        exact_f = b0 * FRAMES24_PER_BEAT
+        err = fs - exact_f
+        max_beat_err = max(max_beat_err, abs(err))
+        cut_rows.append((sid, fs, fe, fe - fs, ones, b0, round(err, 2)))
+    end_err = TOTAL_FRAMES_24 - 64.0 * FRAMES24_PER_BEAT
+    max_beat_err = max(max_beat_err, abs(end_err))
+
+    # 2. Max camera rotation per 24fps frame inside each shot
+    max_rot_by_shot = {}
+    for sid, sg, fs, fe, ones, sm, b0, b1 in SHOTS_24:
+        if sm == "grey_placeholder":
+            continue
+        mrot = 0.0
+        for f in range(fs + 1, fe):
+            R0 = get_camera_pose_24(f - 1, cut_overrides)["R"]
+            R1 = get_camera_pose_24(f, cut_overrides)["R"]
+            tr = float(np.clip((np.trace(R0.T @ R1) - 1.0) * 0.5, -1.0, 1.0))
+            ang = math.degrees(math.acos(tr))
+            if ang > mrot:
+                mrot = ang
+        max_rot_by_shot[sid] = round(mrot, 3)
+
+    # 3. Hold lengths on static shots & content timeline
+    static_holds = []
+    for sid, sg, fs, fe, ones, sm, b0, b1 in SHOTS_24:
+        if not ones:
+            cur = canonical_render_frame_24(fs, cut_overrides)
+            run = 1
+            for f in range(fs + 1, fe):
+                c = canonical_render_frame_24(f, cut_overrides)
+                if c == cur:
+                    run += 1
+                else:
+                    static_holds.append(run)
+                    cur = c
+                    run = 1
+            static_holds.append(run)
+    content_holds = []
+    cur = 0
+    run = 0
+    for f in range(TOTAL_FRAMES_24):
+        c = f // 2
+        if c == cur:
+            run += 1
+        else:
+            if run > 0:
+                content_holds.append(run)
+            cur = c
+            run = 1
+    if run > 0:
+        content_holds.append(run)
+
+    return {
+        "total_frames_24": TOTAL_FRAMES_24,
+        "max_beat_err_frames": round(max_beat_err, 3),
+        "max_rot_deg_by_shot": max_rot_by_shot,
+        "static_hold_counts": {k: static_holds.count(k) for k in sorted(set(static_holds))},
+        "content_hold_counts": {k: content_holds.count(k) for k in sorted(set(content_holds))},
+        "cuts": cut_rows,
+    }
+
+
+if __name__ == "__main__":
+    import pprint
+    pprint.pprint(audit_24fps_constraints())
