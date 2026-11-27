@@ -1,0 +1,27 @@
+{
+  "review_id": "review_001",
+  "round_name": "round_002",
+  "images": {
+    "IMG-6PKK": {
+      "true": "round_002/anchor_4",
+      "is_control": false,
+      "path": "/home/antigravity/chorus1_experiment/reviews/review_001/blind_input/IMG-6PKK.png"
+    },
+    "IMG-PT2C": {
+      "true": "round_002/turnaround",
+      "is_control": false,
+      "path": "/home/antigravity/chorus1_experiment/reviews/review_001/blind_input/IMG-PT2C.png"
+    },
+    "IMG-RFHW": {
+      "true": "CONTROL_3D/anchor_4",
+      "is_control": true,
+      "path": "/home/antigravity/chorus1_experiment/reviews/review_001/blind_input/IMG-RFHW.png"
+    },
+    "IMG-D22Z": {
+      "true": "round_002/anchor_1",
+      "is_control": false,
+      "path": "/home/antigravity/chorus1_experiment/reviews/review_001/blind_input/IMG-D22Z.png"
+    }
+  },
+  "pairs": {}
+}

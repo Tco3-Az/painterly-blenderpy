@@ -1,18 +1,13 @@
-# Heavy intermediate caches & regenerable binaries
+# Heavy per-frame regenerable render caches & intermediate frame dumps (>3 GB total; 100% reproducible from world.blend + code)
 blender_stage/cache/
 blender_stage/cache_24/
 blender_stage/cache_24_alt/
-blender_stage/world.blend
 blender_stage/world.blend1
-blender_stage/assets/*.glb
-blender_stage/world_screenshots/
 blender_stage/greymodel_frames/
-blender_stage/greymodel_preview.mp4
-painter_stage/brushes/brush_library.npz
 painter_stage/brushes_cache/
 **/__pycache__/
 
-# Old / duplicate render working directories (final deliverables live in best/rev0*_deliverables/)
+# Raw per-frame PNG render dumps & duplicate zip bundles (final MP4s & deliverables live in best/rev0*_deliverables/)
 best/final_video/
 best/final_video_rev01/
 best/final_video_rev02/
@@ -23,10 +18,7 @@ best/rev03_cut_candidates/*.wav
 best/rev01_deliverables/*.zip
 best/rev02_deliverables/*.zip
 best/rev03_deliverables/*.zip
-best/rev01_deliverables/chorus1_meadow_rev01_1280x720_24fps.mp4
-review/round1/
 checkpoints/
 rounds/
-reviews/
 *.pyc
 .DS_Store

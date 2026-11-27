@@ -1,0 +1,38 @@
+{
+  "review_id": "review_002",
+  "round_name": "round_003",
+  "images": {
+    "IMG-ED9T": {
+      "true": "round_003/anchor_1",
+      "is_control": false,
+      "path": "/home/antigravity/chorus1_experiment/reviews/review_002/blind_input/IMG-ED9T.png"
+    },
+    "IMG-WQ5G": {
+      "true": "round_003/anchor_4",
+      "is_control": false,
+      "path": "/home/antigravity/chorus1_experiment/reviews/review_002/blind_input/IMG-WQ5G.png"
+    },
+    "IMG-WUEC": {
+      "true": "round_003/turnaround",
+      "is_control": false,
+      "path": "/home/antigravity/chorus1_experiment/reviews/review_002/blind_input/IMG-WUEC.png"
+    },
+    "IMG-R4DE": {
+      "true": "CONTROL_3D/anchor_1",
+      "is_control": true,
+      "path": "/home/antigravity/chorus1_experiment/reviews/review_002/blind_input/IMG-R4DE.png"
+    }
+  },
+  "pairs": {
+    "PAIR-UNK": {
+      "anchor": 4,
+      "X": "BEST/anchor_4",
+      "Y": "round_003/anchor_4"
+    },
+    "PAIR-XVK": {
+      "anchor": 1,
+      "X": "round_003/anchor_1",
+      "Y": "BEST/anchor_1"
+    }
+  }
+}
