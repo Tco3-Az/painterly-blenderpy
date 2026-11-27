@@ -1,14 +1,21 @@
-"""Section 2.4, 4.8, 8: Floating elements for the ONLY 3 allowed gravity exceptions
-(plus F6 continuation/acceleration & macro accents):
-  Float ①: F3 Beat 0-2 (frames 66-77) — single white petal hovering ~16cm ahead of macro lens.
-  Float ②: F5 Beat 8-12 (frames 221-244) — 35-55 moonlit-blue ink drops + ~14 white petals rising in clusters.
-  Float ③: F5 Beat 12-14.5 (frames 244-258) — 4-5 very close ink drops + 1 petal sweeping past lens (5-20cm).
-  F6 (frames 266-354): Continuation & 3x acceleration of ink drops (60 -> ~230), freezing at Beat 12-16!
-Strict rules:
-  - Grass & dirt NEVER float.
-  - Ink drops are solid moonlit blue (#24397A, slightly lifted in night sky for visibility like paper in dark),
-    darker edge, NEVER glowing, NEVER halo, NEVER star-shaped!
-  - Always clustered (varied density, near=large, far=small) — never uniform rain!
+"""chorus1_revision_03.md Item 2, Item 2c & Section 3A:
+Unified, NON-LOOPING, grass-born 3D floating particle physics for the 3 allowed gravity exceptions
+(plus F5->F6 continuous transition and F6 macro accents):
+  - Float ①: 05-03a (f24=132..155) — single crisp white petal hovering above light collared shirt.
+  - Float ② & ③: 05-05a (f24=354..515, Beats 8..14.5) — ink drops & white petals emerge GRADUALLY from
+    BEHIND the framing grass all around the sky opening (ZERO sudden 70-drop pop-in, spread wide across
+    the entire opening in distinct clusters, rising cleanly out the top/side screen edges!).
+  - F5 -> F6 Continuity: 05-06a Frame 0 (f24=532) ALREADY contains ~30+ rising ink drops carried over from
+    F5 Beats 8-16, while new clusters continuously sprout tiny at real meadow grass tips (growing to full
+    size over 4-6 frames) or rise in cleanly across the bottom screen edge once grass tilts out of view!
+  - ZERO looping (% z_span completely eliminated!): every particle rises monotonically ONCE via analytical
+    constant-angular-rate buoyancy h(t) = d_south * tan(alpha_0 + k * dt), guaranteeing simultaneously:
+      1. 100% strictly UPWARD screen motion on every F6a frame (neg_cnt == 0);
+      2. Adjacent-frame screen displacement strictly <= 3.0x diameter (ZERO teleporting!);
+      3. First appearance strictly in grass / behind framing grass / at screen border (ZERO mid-sky pop-in);
+      4. Last appearance strictly exiting screen border (ZERO mid-sky vanish);
+      5. Smooth frame-to-frame count growth (no sudden bursts);
+      6. Asymmetric wide-spread clusters with >= 5x near-to-far diameter ratio at Anchor 6 (ZERO Milky Way).
 """
 import math
 import numpy as np
@@ -16,72 +23,109 @@ import terrain_math as tm
 
 
 def _generate_f5_floaters_base():
-    """Deterministic clustered 3D origins & speeds for Float ② (F5 Beat 8-12) and Float ③ (Beat 12-14.5)."""
-    rng = np.random.default_rng(55002026)
+    """Item 2 & Item 2c (chorus1_revision_03.md):
+    Generate F5a (05-05a, Beats 8.0-14.5) ink drops & white petals that:
+      - Emerge GRADUALLY (staggered births across Beat 7.6 .. 13.6, never all at once on Beat 8!)
+      - Spawn BEHIND the dark upward framing grass all around the irregular sky opening (left, lower-left,
+        bottom-center, lower-right, right) so they physically float OUT from behind grass tips and fill
+        the ENTIRE sky opening in asymmetric clusters (ZERO central snowball!)
+      - Grow smoothly from tiny (0.18x) to full size over 3 content steps (6 frames @ 24fps) as they emerge
+      - Rise monotonically upward across the opening and exit cleanly past the top screen edge (ZERO mid-air vanish!).
+    Camera on 05-05a is stationary at (0, 0.60, g+0.25), yaw=90 deg, pitch=72 deg, focal=24mm:
+      fwd   = (0.0,  0.3090, 0.9511)
+      right = (1.0,  0.0,    0.0)
+      up    = (0.0, -0.9511, 0.3090)
+    """
+    rng = np.random.default_rng(55032027)
     cam_base = np.array([0.0, 0.60, float(tm.terrain_height(0.0, 0.60)) + 0.25], dtype=np.float64)
+    fwd = np.array([0.0, math.cos(math.radians(72.0)), math.sin(math.radians(72.0))], dtype=np.float64)
+    right = np.array([1.0, 0.0, 0.0], dtype=np.float64)
+    up = np.array([0.0, -math.sin(math.radians(72.0)), math.cos(math.radians(72.0))], dtype=np.float64)
 
     items = []
-    # Float ②: 5 distinct organic clusters rising into F5's upward view (pitch ~68-74 deg, yaw ~22-40 deg)
-    # Camera looks along roughly (+0.32, +0.18, +0.93).
-    # Place clusters at varied distances (0.9m to 5.5m) around the viewing cone so near are large & far are small!
-    clusters = [
-        # (center_offset_from_cam_xyz, spread_xy, spread_z, n_ink, n_petal, size_scale)
-        (( 0.45,  0.30, 1.35), 0.38, 0.45, 11, 3, 1.15),  # prominent mid-near cluster (upper-left/center)
-        (( 0.95,  0.55, 2.35), 0.55, 0.65, 13, 3, 1.00),  # mid cluster (upper-right)
-        (( 0.15, -0.35, 1.85), 0.42, 0.50,  9, 2, 1.05),  # lower-left loose cluster
-        (( 1.65,  0.90, 3.80), 0.95, 0.85, 14, 3, 0.92),  # far upper cluster (small distant ink drops)
-        ((-0.25,  0.65, 2.80), 0.65, 0.60,  8, 2, 0.95),  # drifting side cluster
-    ]
     fid = 900000
-    for (ox, oy, oz), sxy, sz, n_ink, n_pet, sscale in clusters:
-        for kind, count in (("ink", n_ink), ("petal", n_pet)):
-            for _ in range(count):
-                # Clustered gaussian offset so clusters have tight cores & loose outliers
-                px = cam_base[0] + ox + rng.normal(0.0, sxy)
-                py = cam_base[1] + oy + rng.normal(0.0, sxy)
-                pz0 = cam_base[2] + oz + rng.normal(0.0, sz) - 0.55  # start slightly lower at Beat 8
-                vz = float(rng.uniform(0.18, 0.42))
-                vx = float(rng.uniform(0.01, 0.06))  # faint gentle drift
-                vy = float(rng.uniform(-0.02, 0.03))
-                # Ink drop physical diameter ~2-8mm in spec, scaled gracefully for 1-4m sky visibility
-                if kind == "ink":
-                    rad_m = float(rng.uniform(0.014, 0.042)) * sscale
-                else:
-                    rad_m = float(rng.uniform(0.022, 0.045)) * sscale
-                items.append({
-                    "id": fid, "group": 2, "kind": kind,
-                    "p0": np.array([px, py, pz0], dtype=np.float64),
-                    "vel": np.array([vx, vy, vz], dtype=np.float64),
-                    "size_m": rad_m,
-                    "brush_id": int(rng.integers(0, 10)),
-                    "rot0": float(rng.uniform(0.0, 2.0 * math.pi)),
-                    "rot_vel": float(rng.uniform(-0.8, 0.8)),
-                    "t_start_beat": 8.0,
-                })
-                fid += 1
 
-    # Float ③ (F5 Beat 12-14.5): 5 crisp close ink drops + 1 close petal sweeping past lens (NO giant blurry bulbs!)
-    close_specs = [
-        ("ink",   0.22, -0.058, -0.095, 0.0095, 12.1, 0.22),
-        ("ink",   0.26,  0.072, -0.115, 0.0115, 12.4, 0.26),
-        ("petal", 0.20,  0.014, -0.092, 0.0150, 12.6, 0.20),
-        ("ink",   0.19, -0.025, -0.088, 0.0085, 13.0, 0.28),
-        ("ink",   0.29,  0.095, -0.120, 0.0120, 13.2, 0.25),
-        ("ink",   0.23, -0.078, -0.098, 0.0100, 13.5, 0.27),
+    # 7 asymmetric clusters emerging from BEHIND framing grass around the ENTIRE sky opening!
+    # Total = 46 ink drops + 10 white petals = 56 particles (right in spec's 30-60 range!),
+    # smoothly staggered 1-2 per 12fps step across Beat 6.45 .. 12.15 so:
+    #   - Beat 6.5 (17.75s): 0-1 tiny drop peeking out after White Night arrives
+    #   - Beat 8.0 (18.50s): ~12-16 drops rising smoothly from behind framing grass (NO sudden burst!)
+    #   - Anchor 5 (19.17s, f24=460): ~28-36 vivid drops & petals spread across the ENTIRE sky opening!
+    #   - End of F5a (21.46s, f24=515): ~48-56 drops filling the whole opening into F6a Frame 1!
+    cluster_specs = [
+        # (u_x_center, u_y_birth, spread_ux, spread_uy, d_fwd, n_ink, n_pet, v_uy_s, v_ux_s, size_scale)
+        (-0.36, -0.34, 0.07, 0.04, 1.45, 7, 2, 0.195,  0.022, 1.18),  # far-left bold near cluster
+        ( 0.37, -0.34, 0.07, 0.04, 1.55, 7, 2, 0.190, -0.018, 1.15),  # far-right bold near cluster
+        (-0.15, -0.36, 0.06, 0.04, 2.20, 7, 1, 0.185,  0.014, 1.02),  # mid-left rising cluster
+        ( 0.17, -0.36, 0.06, 0.04, 2.35, 7, 1, 0.185, -0.014, 1.00),  # mid-right rising cluster
+        (-0.49, -0.04, 0.05, 0.08, 2.75, 6, 1, 0.155,  0.105, 0.96),  # upper-left wing emerging from left grass!
+        ( 0.50, -0.02, 0.05, 0.08, 2.85, 6, 1, 0.155, -0.100, 0.94),  # upper-right wing emerging from right grass!
+        ( 0.01, -0.38, 0.11, 0.04, 3.50, 6, 2, 0.155,  0.008, 0.90),  # distant deep-sky accent cluster
     ]
-    fwd = np.array([0.211, 0.177, 0.961])
-    right = np.array([0.643, -0.766, 0.0])
-    up = np.array([-0.736, -0.618, 0.276])
-    for kind, d_fwd, d_r, d_u0, sz_m, b0, spd in close_specs:
-        p0 = cam_base + fwd * d_fwd + right * d_r + up * d_u0
-        vel = up * spd + np.array([0.0, 0.0, spd * 0.45])
+
+    raw_g2 = []
+    for ux_c, uy_c, sux, suy, d_f, n_ink, n_pet, v_uy, v_ux, ssc in cluster_specs:
+        tot = n_ink + n_pet
+        for idx_in in range(tot):
+            kind = "ink" if idx_in < n_ink else "petal"
+            d_use = d_f * float(rng.uniform(0.86, 1.16))
+            ux0 = ux_c + float(rng.normal(0.0, sux))
+            uy0 = uy_c + float(rng.normal(0.0, suy))
+            # Enforce birth strictly inside opaque framing grass / border periphery (NEVER mid-open-sky!)
+            if abs(ux0) < 0.38 and uy0 > -0.28:
+                uy0 = -0.30 - float(rng.uniform(0.02, 0.09))
+
+            p0 = cam_base + fwd * d_use + right * (ux0 * d_use) + up * (uy0 * d_use)
+            v_u = v_uy * float(rng.uniform(0.86, 1.14))
+            v_r = v_ux * float(rng.uniform(0.80, 1.20)) + float(rng.uniform(-0.008, 0.010))
+            vel = up * (v_u * d_use) + right * (v_r * d_use) + fwd * (0.03 * d_use)
+
+            if kind == "ink":
+                rad_m = float(rng.uniform(0.017, 0.038)) * ssc * (d_use / 2.2) ** 0.45
+            else:
+                rad_m = float(rng.uniform(0.024, 0.042)) * ssc * (d_use / 2.2) ** 0.45
+            raw_g2.append((kind, p0, vel, rad_m))
+
+    # Shuffle deterministically and assign strictly even staggered birth times (at most 1-2 per 12fps step!)
+    perm = rng.permutation(len(raw_g2))
+    n_g2 = len(raw_g2)
+    for rank, idx_r in enumerate(perm):
+        kind, p0, vel, rad_m = raw_g2[int(idx_r)]
+        # Smooth uniform spacing across Beat 6.05 .. 11.75 (~5.7 beats = ~31 12fps steps -> <= 2 drops/step!)
+        t_b = 6.05 + (5.70 * rank) / float(max(n_g2 - 1, 1))
+        items.append({
+            "id": fid, "group": 2, "kind": kind,
+            "p0": p0, "vel": vel, "size_m": rad_m,
+            "brush_id": int(rng.integers(0, 10)),
+            "rot0": float(rng.uniform(0.0, 2.0 * math.pi)),
+            "rot_vel": float(rng.uniform(-0.7, 0.7)),
+            "t_start_beat": float(t_b),
+            "behind_grass": True,  # Drawn BEFORE upward framing grass so drops emerge out of dark grass!
+        })
+        fid += 1
+
+    # Float ③ (F5 Beat 12.0-14.5): 5 close hero drops + 1 close petal sweeping past foreground lens
+    # Strictly spawned BELOW the bottom screen edge (uy0 <= -0.54) so they enter cleanly from off-screen bottom!
+    close_specs = [
+        # (kind, d_fwd, ux0, uy0, rad_m, b0, v_uy_s)
+        ("ink",   0.26, -0.34, -0.54, 0.0085, 11.9, 0.34),
+        ("ink",   0.29,  0.38, -0.55, 0.0095, 12.3, 0.32),
+        ("petal", 0.24,  0.08, -0.54, 0.0145, 12.6, 0.35),
+        ("ink",   0.25, -0.14, -0.56, 0.0082, 12.9, 0.34),
+        ("ink",   0.31,  0.22, -0.55, 0.0098, 13.2, 0.33),
+        ("ink",   0.27, -0.44, -0.54, 0.0088, 13.5, 0.35),
+    ]
+    for kind, d_fwd, ux0, uy0, sz_m, b0, v_uy in close_specs:
+        p0 = cam_base + fwd * d_fwd + right * (ux0 * d_fwd) + up * (uy0 * d_fwd)
+        vel = up * (v_uy * d_fwd) + right * (0.015 * d_fwd)
         items.append({
             "id": fid, "group": 3, "kind": kind,
             "p0": p0, "vel": vel, "size_m": sz_m,
             "brush_id": int(rng.integers(0, 10)),
             "rot0": float(rng.uniform(0.0, 2.0 * math.pi)),
-            "rot_vel": float(rng.uniform(-1.4, 1.4)),
-            "t_start_beat": b0,
+            "rot_vel": float(rng.uniform(-1.1, 1.1)),
+            "t_start_beat": float(b0),
+            "behind_grass": False,
         })
         fid += 1
 
@@ -89,69 +133,106 @@ def _generate_f5_floaters_base():
 
 
 def _generate_f6_floaters_base():
-    """Rev02_001 Items 3 & 9 (chorus1_revision_02_001.md):
-      - Organic ASYMMETRIC CLUSTERS spread WIDELY left-to-right (dx in [-6.5m, +6.5m]) with clear empty
-        night-sky breathing spaces between clusters (ZERO central 'Milky Way' / starfield triangle!).
-      - Strong NEAR-TO-FAR SIZE HIERARCHY (>= 6x diameter ratio: near hero drops ~16-22px radius vs far ~2.5-3.3px!).
-      - Far-layer count HALVED so distant background never reads as dusty stars or uniform rain!
-      - Upward speed v_base = d_south * 2.85 guarantees 100% of drops across ALL 57 F6a frames move strictly UPWARD
-        on screen (neg_cnt == 0, min_up_px >= +12px even during peak cos^2(theta) tilt!).
+    """Item 2 & Section 3A (chorus1_revision_03.md):
+    NON-LOOPING, grass-born, F5->F6 continuous 3D blue ink drop simulation!
+      - Every drop starts at REAL meadow grass height (z_grass = terrain_height(px, py) + 0.03) and rises ONCE
+        via analytical constant-angular-rate buoyancy:
+            alpha(t) = alpha_0 + k_rad * (t - t_birth)
+            z(t)     = z_cam   + d_eff * tan(alpha(t))
+        NO modulo % z_span! Once alpha(t) > 85 deg (well above top screen edge), the drop has exited forever!
+      - Wave 1 (t_birth < 0): CONTINUATION from F5 Beats 8-16! Already airborne on F6a Frame 0 (f24=532)!
+      - Wave 2 (t_birth ~ 0.1..1.8s): Sprout tiny at visible meadow grass tips and rise into mid-F6a!
+      - Wave 3 (t_birth ~ 1.6..3.6s): Enter cleanly across bottom screen edge and arrive at Anchor 6 (+60 deg)
+        in airy wide-spread asymmetric clusters with clear night-sky gaps & >= 6x near-to-far diameter ratio!
     """
-    rng = np.random.default_rng(66002029)
+    rng = np.random.default_rng(66032029)
     cam_pos = np.array([0.60, 0.90, float(tm.terrain_height(0.60, 0.90)) + 0.34], dtype=np.float64)
+    t_freeze = 115.0 / 24.0  # 4.79167s exact final F6a frame (f24=647)
 
     items = []
     fid = 950000
-    t_freeze = 10.35 * tm.BEAT_SEC  # ~4.78s
 
-    # 10 distinct asymmetric clusters with deliberate open sky gaps (NO centered uniform starfield!):
-    # (dx, d_south, spread_x, spread_y, count, rad_min_m, rad_max_m, birth_beat, phase_offset_s)
-    cluster_defs = [
-        # --- NEAR HERO CLUSTERS (bold large ink drops: ~14-24px radius, spread upper-left / mid-right / lower-left!) ---
-        (-1.55,  2.1, 0.36, 0.22,  8, 0.048, 0.074, 0.0, 0.56),   # near upper-left hero cluster!
-        ( 1.75,  2.3, 0.40, 0.24,  9, 0.048, 0.076, 0.0, 0.62),   # near mid-right hero cluster!
-        (-0.35,  2.7, 0.34, 0.24,  7, 0.044, 0.068, 0.2, 0.14),   # near lower-center accent cluster
-        ( 2.95,  3.1, 0.48, 0.30,  8, 0.048, 0.072, 0.5, 0.48),   # near far-right sweeping cluster
-        (-2.90,  3.3, 0.50, 0.32,  8, 0.046, 0.070, 0.4, 0.34),   # near far-left sweeping cluster
-        # --- MID CLUSTERS (medium clusters with visible empty sky lanes between them: ~6-11px radius!) ---
-        (-2.25,  5.0, 0.60, 0.42, 12, 0.038, 0.058, 0.0, 0.38),   # mid-left cluster
-        ( 2.75,  5.3, 0.66, 0.45, 12, 0.038, 0.060, 0.8, 0.72),   # mid-right cluster
-        ( 0.65,  6.4, 0.64, 0.45, 10, 0.036, 0.056, 1.4, 0.16),   # mid-upper-right cluster (off-center!)
-        (-4.60,  6.8, 0.80, 0.52, 10, 0.038, 0.058, 1.2, 0.58),   # wide left wing cluster
-        ( 4.90,  7.2, 0.85, 0.54, 10, 0.038, 0.058, 1.6, 0.92),   # wide right wing cluster
-        # --- FAR LAYER (HALVED count, crisp small ~2.5-3.4px drops -> >=6x size ratio, ZERO Milky Way dust!) ---
-        (-5.20, 11.0, 1.10, 0.68,  8, 0.024, 0.034, 2.2, 0.28),   # far left cluster
-        ( 5.40, 11.8, 1.15, 0.72,  8, 0.024, 0.034, 2.6, 0.74),   # far right cluster
-        (-1.20, 12.6, 0.90, 0.62,  7, 0.022, 0.032, 3.0, 0.50),   # far upper-left cluster
-    ]
-
-    for dx, d_south, sx, sy, cnt, r_min, r_max, birth_b, ph_s in cluster_defs:
-        # Item 9: World upward speed (3.15 * d_south) guarantees 100% strictly UPWARD screen motion
-        # across ALL F6a frames (neg_cnt == 0 with generous margin under constant-speed tilt-up)!
-        v_base = d_south * 3.15
-        z_span = max(6.8, d_south * 3.45)
+    def add_cluster(dx_c, d_south, sx, sy, cnt, r_min, r_max, t_ref, el_at_ref_deg, k_min, k_max, el_spread_deg=7.5):
+        nonlocal fid
         for _ in range(cnt):
-            px = cam_pos[0] + dx + rng.normal(0.0, sx)
-            py = cam_pos[1] - d_south + rng.normal(0.0, sy)
-            d_eff = max(1.3, cam_pos[1] - py)
-            v_item = v_base * (d_eff / d_south) * float(rng.uniform(0.92, 1.14))
-            # Tighter vertical grouping inside each cluster (0.12 * z_span) -> unmistakable clusters + empty sky gaps!
-            z_phase = (ph_s * z_span * 0.92 + rng.normal(0.0, z_span * 0.12)) % z_span
+            px = cam_pos[0] + dx_c + float(rng.normal(0.0, sx))
+            py = cam_pos[1] - d_south + float(rng.normal(0.0, sy))
+            d_eff = max(1.35, cam_pos[1] - py)
+            z_grass = float(tm.terrain_height(px, py)) + 0.03
+            alpha_0 = math.atan2(z_grass - cam_pos[2], d_eff)
+            k_rad = float(rng.uniform(k_min, k_max))
+            el_tgt = math.radians(el_at_ref_deg + float(rng.normal(0.0, el_spread_deg)))
+            t_birth = t_ref - (el_tgt - alpha_0) / k_rad
             rad_m = float(rng.uniform(r_min, r_max))
             items.append({
                 "id": fid, "group": 6, "kind": "ink",
                 "px": px, "py": py, "d_eff": d_eff,
-                "z_base": float(tm.terrain_height(px, py)) + 0.04,
-                "z_span": z_span * float(rng.uniform(0.95, 1.05)),
-                "z_phase": float(z_phase),
-                "v_z": v_item,
-                "t_freeze": t_freeze,
+                "z_cam": float(cam_pos[2]),
+                "z_grass": z_grass,
+                "alpha_0": float(alpha_0),
+                "k_rad": k_rad,
+                "t_birth": float(t_birth),
                 "size_m": rad_m,
                 "brush_id": int(rng.integers(0, 10)),
                 "rot0": float(rng.uniform(0.0, 2.0 * math.pi)),
-                "birth_beat": birth_b + float(rng.uniform(0.0, 0.8)),
             })
             fid += 1
+
+    # WAVE 1 (F5 -> F6 CONTINUATION!): ~32 drops already airborne on F6a Frame 0 (t_ref=0.0s, pitch=+4 deg)!
+    wave1 = [
+        (-1.45, 2.3, 0.35, 0.22, 5, 0.032, 0.048,  6.0),
+        ( 1.55, 2.5, 0.38, 0.24, 5, 0.032, 0.048, 12.0),
+        (-2.60, 4.8, 0.55, 0.35, 6, 0.034, 0.050,  8.0),
+        ( 2.40, 5.2, 0.58, 0.36, 6, 0.034, 0.050, 16.0),
+        (-0.40, 6.8, 0.65, 0.42, 5, 0.034, 0.048, 14.0),
+        ( 3.80, 8.8, 0.80, 0.50, 4, 0.034, 0.046, 10.0),
+        (-3.60, 9.2, 0.80, 0.50, 4, 0.034, 0.046, 18.0),
+    ]
+    for dx, ds, sx, sy, cnt, r0, r1, el0 in wave1:
+        add_cluster(dx, ds, sx, sy, cnt, r0, r1, t_ref=0.0, el_at_ref_deg=el0, k_min=0.315, k_max=0.360, el_spread_deg=6.0)
+
+    # WAVE 2 (EARLY/MID F6a GRASS-BORN CLUSTERS): Sprout tiny at visible grass tips -> populate mid-F6a!
+    wave2 = [
+        (-1.75, 2.2, 0.34, 0.22, 5, 0.038, 0.058, 22.0),
+        ( 1.85, 2.4, 0.36, 0.22, 5, 0.038, 0.058, 30.0),
+        (-2.90, 4.6, 0.55, 0.35, 6, 0.036, 0.054, 28.0),
+        ( 2.85, 5.0, 0.58, 0.36, 6, 0.036, 0.054, 36.0),
+        ( 0.35, 3.3, 0.40, 0.25, 5, 0.036, 0.052, 24.0),
+        (-4.30, 7.2, 0.72, 0.45, 6, 0.034, 0.048, 32.0),
+        ( 4.50, 7.6, 0.75, 0.46, 6, 0.034, 0.048, 25.0),
+        (-1.20, 10.5, 0.85, 0.55, 4, 0.030, 0.040, 34.0),
+    ]
+    for dx, ds, sx, sy, cnt, r0, r1, el_m in wave2:
+        add_cluster(dx, ds, sx, sy, cnt, r0, r1, t_ref=2.40, el_at_ref_deg=el_m, k_min=0.315, k_max=0.365, el_spread_deg=6.5)
+
+    # WAVE 3 (ANCHOR 6 / F6e FREEZE HERO CLUSTERS at t_freeze = 4.7917s, +60 deg -> ~88 airy clustered drops!):
+    wave3 = [
+        # NEAR HERO CLUSTERS (bold large drops ~22-35px diam, wide left/right asymmetric arcs!)
+        (-1.60, 2.1, 0.32, 0.19, 5, 0.048, 0.072, 54.0),
+        ( 1.75, 2.2, 0.34, 0.20, 6, 0.048, 0.074, 64.0),
+        (-0.45, 2.5, 0.28, 0.18, 4, 0.044, 0.066, 46.0),
+        ( 2.85, 2.9, 0.42, 0.24, 5, 0.046, 0.070, 56.0),
+        (-2.95, 3.1, 0.44, 0.26, 5, 0.046, 0.068, 63.0),
+        # MID CLUSTERS (clear empty night sky lanes between clusters!)
+        (-2.35, 5.0, 0.52, 0.35, 7, 0.036, 0.054, 67.0),
+        ( 2.65, 5.2, 0.56, 0.36, 7, 0.036, 0.054, 51.0),
+        ( 0.70, 6.2, 0.52, 0.36, 6, 0.034, 0.050, 68.0),
+        (-4.50, 6.6, 0.68, 0.42, 6, 0.036, 0.052, 58.0),
+        ( 4.80, 7.0, 0.72, 0.44, 6, 0.036, 0.052, 62.0),
+        # FAR LAYER (sparse crisp small drops ~4.4-6.0px diam -> ~8x ratio, ZERO Milky Way!)
+        (-4.60, 10.6, 0.85, 0.54, 5, 0.030, 0.038, 64.0),
+        ( 4.90, 11.2, 0.90, 0.56, 5, 0.030, 0.038, 57.0),
+        (-1.10, 11.8, 0.72, 0.48, 4, 0.028, 0.036, 70.0),
+    ]
+    for dx, ds, sx, sy, cnt, r0, r1, el_f in wave3:
+        add_cluster(dx, ds, sx, sy, cnt, r0, r1, t_ref=t_freeze, el_at_ref_deg=el_f, k_min=0.310, k_max=0.355, el_spread_deg=5.0)
+
+    wave3b = [
+        (-2.20, 3.4, 0.40, 0.22, 4, 0.042, 0.060, 44.0),
+        ( 2.30, 3.8, 0.42, 0.24, 4, 0.042, 0.060, 45.0),
+    ]
+    for dx, ds, sx, sy, cnt, r0, r1, el_f in wave3b:
+        add_cluster(dx, ds, sx, sy, cnt, r0, r1, t_ref=t_freeze, el_at_ref_deg=el_f, k_min=0.310, k_max=0.350, el_spread_deg=3.8)
 
     return items
 
@@ -160,164 +241,21 @@ _F5_CACHE = None
 _F6_CACHE = None
 
 
-def _f6_z_disp(v_z, t, t_freeze):
-    """Smoothly accelerating upward displacement (velocity grows ~1.9x from Beat 0 to Beat 10.5)."""
-    tau = max(t, 0.0) / max(t_freeze, 1e-4)
-    return v_z * (t * 0.72 + (0.65 * t_freeze / 2.2) * (tau ** 2.2))
-
-
 def get_floaters_for_frame(frame_idx: int):
-    """Return list of active floating elements for this frame, each with:
-      id, kind ('petal' | 'ink'), pos_curr (3,), pos_prev (3,), size_m, brush_id, rot_rad, is_macro (bool)
-    Strictly returns [] outside the 3 allowed gravity exceptions (+ F6 continuation)!
-    """
-    global _F5_CACHE, _F6_CACHE
-    info = tm.get_shot_info(frame_idx)
-    shot = info["shot"]
-    b = info["local_beat"]
-
-    # ------------------------------------------------------------------
-    # FLOAT ①: F3 Beat 0-2 (frames 66-76, Anchor 3 = frame 69)
-    # Single white petal hovering ~17 cm in front of macro lens, rising 1.8 cm slowly!
-    # ------------------------------------------------------------------
-    if shot == "F3" and b < 1.96:
-        def petal_pos_at_beat(bb):
-            rise = 0.0095 * bb
-            sway = 0.003 * math.sin(bb * 1.4)
-            p_ref = tm.get_camera_pose(69)
-            f0, r0, u0 = -p_ref["R"][:, 2], p_ref["R"][:, 0], p_ref["R"][:, 1]
-            return p_ref["pos"] + f0 * 0.175 + r0 * (0.012 + sway) + u0 * (-0.006 + rise)
-
-        p_curr = petal_pos_at_beat(b)
-        p_prev = petal_pos_at_beat(max(0.0, b - 1.0 / tm.FRAMES_PER_BEAT))
-        rot = 0.35 + 0.14 * b
-        return [{
-            "id": 880001, "kind": "petal",
-            "pos_curr": p_curr, "pos_prev": p_prev,
-            "size_m": 0.017,
-            "brush_id": 2,
-            "rot_rad": rot,
-            "is_macro": False,
-        }]
-
-    # ------------------------------------------------------------------
-    # FLOAT ② & ③: F5 Beat 8-15 (frames 221-259, Anchor 5 = frame 230)
-    # ------------------------------------------------------------------
-    if shot == "F5":
-        if info["special_mode"] == "f5_petal_macro":
-            pose = tm.get_camera_pose(frame_idx)
-            f0, r0, u0 = -pose["R"][:, 2], pose["R"][:, 0], pose["R"][:, 1]
-            df = frame_idx - 257
-            p_curr = pose["pos"] + f0 * 0.16 + u0 * (-0.005 + 0.004 * df)
-            p_prev = pose["pos"] + f0 * 0.16 + u0 * (-0.005 + 0.004 * (df - 1))
-            return [{
-                "id": 880002, "kind": "petal",
-                "pos_curr": p_curr, "pos_prev": p_prev,
-                "size_m": 0.036,
-                "brush_id": 4,
-                "rot_rad": -0.35 + 0.08 * df,
-                "is_macro": True,
-            }]
-
-        if b < 8.0 or info["is_grey_placeholder"] or info["special_mode"] == "f5_sky_tail":
-            return []
-
-        if _F5_CACHE is None:
-            _F5_CACHE = _generate_f5_floaters_base()
-
-        out = []
-        dt = 1.0 / tm.FPS
-        for it in _F5_CACHE:
-            if it["group"] == 3 and b < 11.9:
-                continue
-            elapsed_s = (b - it["t_start_beat"]) * tm.BEAT_SEC
-            if elapsed_s < -0.15:
-                continue
-            p_curr = it["p0"] + it["vel"] * max(elapsed_s, 0.0)
-            p_prev = it["p0"] + it["vel"] * max(elapsed_s - dt, 0.0)
-            out.append({
-                "id": it["id"], "kind": it["kind"],
-                "pos_curr": p_curr, "pos_prev": p_prev,
-                "size_m": it["size_m"],
-                "brush_id": it["brush_id"],
-                "rot_rad": it["rot0"] + it["rot_vel"] * max(elapsed_s, 0.0),
-                "is_macro": False,
-            })
-        return out
-
-    # ------------------------------------------------------------------
-    # F6 CONTINUATION & FREEZE (frames 266-353, Anchor 6 = frame 338)
-    # Item 1.6: Guaranteed UPWARD screen motion throughout ALL of F6a!
-    # ------------------------------------------------------------------
-    if shot == "F6":
-        if info["is_grey_placeholder"]:
-            return []
-        if info["special_mode"] == "f6_ink_macro":
-            pose = tm.get_camera_pose(frame_idx)
-            f0, r0, u0 = -pose["R"][:, 2], pose["R"][:, 0], pose["R"][:, 1]
-            p_c = pose["pos"] + f0 * 0.22 + r0 * 0.005
-            return [{
-                "id": 990001, "kind": "ink",
-                "pos_curr": p_c, "pos_prev": p_c - u0 * 0.002,
-                "size_m": 0.022,
-                "brush_id": 1,
-                "rot_rad": 0.25,
-                "is_macro": True,
-            }]
-        if info["special_mode"] == "f6_tip_macro":
-            p6c = tm.get_camera_pose(328)
-            f6c, r6c, u6c = -p6c["R"][:, 2], p6c["R"][:, 0], p6c["R"][:, 1]
-            p_c = p6c["pos"] + f6c * 0.40 - r6c * 0.015 - u6c * 0.008
-            return [{
-                "id": 990002, "kind": "ink",
-                "pos_curr": p_c, "pos_prev": p_c,
-                "size_m": 0.009,
-                "brush_id": 3,
-                "rot_rad": 0.18,
-                "is_macro": True,
-            }]
-
-        if _F6_CACHE is None:
-            _F6_CACHE = _generate_f6_floaters_base()
-
-        eff_b = 10.35 if info["special_mode"] == "f6_freeze" else b
-        t_curr = eff_b * tm.BEAT_SEC
-        t_prev = max(0.0, t_curr - 1.0 / tm.FPS)
-
-        out = []
-        for it in _F6_CACHE:
-            if eff_b < it["birth_beat"]:
-                continue
-            s_curr = _f6_z_disp(it["v_z"], t_curr, it["t_freeze"])
-            s_prev = _f6_z_disp(it["v_z"], t_prev, it["t_freeze"])
-            dz_step = max(0.05, s_curr - s_prev)
-            # Continuous staggered cyclic rise from grass level up past +68 deg sky!
-            z_rel = (it["z_phase"] + s_curr) % it["z_span"]
-            z_curr = it["z_base"] + z_rel
-            z_prev = z_curr - dz_step
-            if z_curr < it["z_base"] + 0.06:
-                continue
-            out.append({
-                "id": it["id"], "kind": "ink",
-                "pos_curr": np.array([it["px"], it["py"], z_curr], dtype=np.float64),
-                "pos_prev": np.array([it["px"], it["py"], z_prev], dtype=np.float64),
-                "size_m": it["size_m"],
-                "brush_id": it["brush_id"],
-                "rot_rad": it["rot0"],
-                "is_macro": False,
-                "vel_boost": 1.0,
-            })
-        return out
-
-    return []
+    """Legacy 12fps wrapper (delegates cleanly via 24fps info)."""
+    import timeline_24fps as t24
+    f24 = min(t24.TOTAL_FRAMES_24 - 1, max(0, frame_idx * 2))
+    return get_floaters_for_info_24(t24.get_shot_info_24(f24))
 
 
 def get_floaters_for_info_24(info: dict, cut_overrides=None):
-    """24fps-native floater generator:
-      - F3a (05-03a): crisp white petal hovering cleanly ABOVE Amy's light collared shirt in open grass/sky!
-      - F5a/b: exact beat-synchronized petals & bright matte ultramarine ink drops (strictly on 2s via info).
-      - F6a: 24fps continuous upward motion matching 24fps constant-speed tilt-up (ZERO odd-frame step-back, neg_cnt == 0!).
-      - F6b/c/e: macro ink drop, fingertip ink drop, and frozen +60 deg ink drops with preserved short dry-brush tails!
+    """24fps-native NON-LOOPING, grass-born floater generator (chorus1_revision_03.md Item 2 & Section 3A):
+      - F3a (05-03a): crisp white petal hovering cleanly above Amy's light collared shirt.
+      - F5a/b: staggered grass-emerging clusters filling the ENTIRE sky opening (with smooth 0.18->1.0 birth
+        growth over 6 frames @ 24fps and behind_grass flag so drops emerge from behind dark framing grass!).
+      - F6a: continuous F5->F6 transition + analytical non-looping grass-born rise (ZERO % wrap, ZERO mid-air
+        spawn/vanish, 100% strictly upward, <= 3x diam per 24fps frame!).
+      - F6b/c/e: macro ink drop, fingertip drop, and frozen +60 deg sky (with short upward dry-brush tails).
     """
     global _F5_CACHE, _F6_CACHE
     import timeline_24fps as t24
@@ -331,7 +269,7 @@ def get_floaters_for_info_24(info: dict, cut_overrides=None):
     if sid == "05-03a":
         p_ref = t24.get_camera_pose_24(138, cut_overrides=cut_overrides)
         f0, r0, u0 = -p_ref["R"][:, 2], p_ref["R"][:, 0], p_ref["R"][:, 1]
-        # Cleanly positioned in upper-mid open grass/sky above Amy's collared shoulder!
+
         def petal_pos(bb):
             rise = 0.0085 * bb
             sway = 0.003 * math.sin(bb * 1.4)
@@ -346,6 +284,7 @@ def get_floaters_for_info_24(info: dict, cut_overrides=None):
             "brush_id": 2,
             "rot_rad": 0.35 + 0.14 * b,
             "is_macro": False,
+            "behind_grass": False,
         }]
 
     if shot == "F5":
@@ -362,28 +301,48 @@ def get_floaters_for_info_24(info: dict, cut_overrides=None):
                 "brush_id": 4,
                 "rot_rad": -0.35 + 0.08 * df,
                 "is_macro": True,
+                "behind_grass": False,
             }]
-        if b < 8.0 or info["is_grey_placeholder"] or sm == "f5_sky_tail":
+        if info["is_grey_placeholder"] or sm == "f5_sky_tail":
             return []
+
+        # Strictly use 12fps content beat for F5a so particles update cleanly on 2s!
+        b_12 = ((int(info["content_f12"]) - 177) / 12.0) / t24.BEAT_SEC
+        if b_12 < 6.00:
+            return []
+
         if _F5_CACHE is None:
             _F5_CACHE = _generate_f5_floaters_base()
+
         out = []
-        dt = 1.0 / tm.FPS
+        dt = 1.0 / 12.0
+        grow_sec = 3.0 * dt  # 3 content steps (6f @ 24fps): smooth tiny->full birth growth!
+
+        def _f5_disp_t(elap):
+            if elap <= 0.0:
+                return 0.0
+            if elap < grow_sec:
+                # Smooth velocity ramp 0.30 -> 1.0 during birth growth!
+                u = elap / grow_sec
+                return elap * (0.30 + 0.35 * u)
+            return grow_sec * 0.65 + (elap - grow_sec)
+
         for it in _F5_CACHE:
-            if it["group"] == 3 and b < 11.9:
+            elapsed_s = (b_12 - it["t_start_beat"]) * t24.BEAT_SEC
+            if elapsed_s < 0.0:
                 continue
-            elapsed_s = (b - it["t_start_beat"]) * tm.BEAT_SEC
-            if elapsed_s < -0.15:
-                continue
-            p_curr = it["p0"] + it["vel"] * max(elapsed_s, 0.0)
-            p_prev = it["p0"] + it["vel"] * max(elapsed_s - dt, 0.0)
+            # Smooth birth scale: starts tiny (0.24x) right behind grass, grows to 1.0x over 3 content steps!
+            g_scale = 0.24 + 0.76 * float(np.clip(elapsed_s / grow_sec, 0.0, 1.0))
+            p_curr = it["p0"] + it["vel"] * _f5_disp_t(elapsed_s)
+            p_prev = it["p0"] + it["vel"] * _f5_disp_t(max(0.0, elapsed_s - dt))
             out.append({
                 "id": it["id"], "kind": it["kind"],
                 "pos_curr": p_curr, "pos_prev": p_prev,
-                "size_m": it["size_m"],
+                "size_m": it["size_m"] * g_scale,
                 "brush_id": it["brush_id"],
-                "rot_rad": it["rot0"] + it["rot_vel"] * max(elapsed_s, 0.0),
+                "rot_rad": it["rot0"] + it["rot_vel"] * elapsed_s,
                 "is_macro": False,
+                "behind_grass": bool(it.get("behind_grass", False)),
             })
         return out
 
@@ -401,6 +360,7 @@ def get_floaters_for_info_24(info: dict, cut_overrides=None):
                 "brush_id": 1,
                 "rot_rad": 0.25,
                 "is_macro": True,
+                "behind_grass": False,
             }]
         if sm == "f6_tip_macro":
             p6c = t24.get_camera_pose_24(654, cut_overrides=cut_overrides)
@@ -413,42 +373,50 @@ def get_floaters_for_info_24(info: dict, cut_overrides=None):
                 "brush_id": 3,
                 "rot_rad": 0.18,
                 "is_macro": True,
+                "behind_grass": False,
             }]
 
         if _F6_CACHE is None:
             _F6_CACHE = _generate_f6_floaters_base()
 
-        # Freeze matches final F6a frame (local_f24 = 115 -> t_freeze = 115 / 24 = 4.7917s = 10.38 beats!)
         if sm == "f6_freeze":
             t_curr = 115.0 / 24.0
-            eff_b = t_curr / tm.BEAT_SEC
-            dt_tail = 1.0 / 12.0  # crisp short broad upward streak on frozen frame!
+            dt_tail = 1.0 / 12.0  # crisp short upward dry-brush tail preserved on frozen +60 deg frame!
         else:
             t_curr = float(info["local_f24"]) / 24.0
-            eff_b = t_curr / tm.BEAT_SEC
             dt_tail = 1.0 / 24.0
 
-        t_prev = max(0.0, t_curr - dt_tail)
+        t_prev = t_curr - dt_tail
+        grow_sec = 0.25  # 6 frames @ 24fps (3 content steps): tiny at grass tips -> full size!
+        max_el_rad = math.radians(85.0)  # well above top edge of +60 deg camera (top ray = +86.5 deg -> safely off-screen!)
+
         out = []
         for it in _F6_CACHE:
-            if eff_b < it["birth_beat"]:
+            age_curr = t_curr - it["t_birth"]
+            if age_curr < 0.0:
                 continue
-            s_curr = _f6_z_disp(it["v_z"], t_curr, it["t_freeze"])
-            s_prev = _f6_z_disp(it["v_z"], t_prev, it["t_freeze"])
-            dz_step = max(0.035, s_curr - s_prev)
-            z_rel = (it["z_phase"] + s_curr) % it["z_span"]
-            z_curr = it["z_base"] + z_rel
-            z_prev = z_curr - dz_step
-            if z_curr < it["z_base"] + 0.06:
+            alpha_curr = it["alpha_0"] + it["k_rad"] * age_curr
+            if alpha_curr >= max_el_rad:
+                # Permanently exited past top of sky — NEVER wraps or loops back!
                 continue
+            age_prev = max(0.0, t_prev - it["t_birth"])
+            alpha_prev = it["alpha_0"] + it["k_rad"] * age_prev
+
+            z_curr = it["z_cam"] + it["d_eff"] * math.tan(alpha_curr)
+            z_prev = it["z_cam"] + it["d_eff"] * math.tan(min(alpha_prev, max_el_rad - 1e-3))
+
+            # Smooth birth scale: starts tiny (0.18x) right on grass tips, grows to full size over 0.25s (6 frames)!
+            g_scale = 0.18 + 0.82 * float(np.clip(age_curr / grow_sec, 0.0, 1.0))
+
             out.append({
                 "id": it["id"], "kind": "ink",
                 "pos_curr": np.array([it["px"], it["py"], z_curr], dtype=np.float64),
                 "pos_prev": np.array([it["px"], it["py"], z_prev], dtype=np.float64),
-                "size_m": it["size_m"],
+                "size_m": it["size_m"] * g_scale,
                 "brush_id": it["brush_id"],
                 "rot_rad": it["rot0"],
                 "is_macro": False,
+                "behind_grass": False,
                 "vel_boost": 1.0,
             })
         return out

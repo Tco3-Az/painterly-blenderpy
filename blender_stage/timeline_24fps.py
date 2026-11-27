@@ -113,25 +113,22 @@ def get_shot_info_24(f24: int, cut_overrides=None) -> dict:
     wipe_spec = None  # optional dict for single dry-brush wipe BEFORE cut!
 
     if shot_id == "05-01a":
-        # Pitching down sky -> horizon, accelerating smoothly into Beat 2 cut!
+        # chorus1_revision_03.md Item 1 (Opening Scheme B):
+        # Looking +50 deg up into sky with bottom grass tips, translating linearly at EXACT 05-01b velocity!
+        # Crisp painted sky + finite-distance flowing clouds + fast world grass tips (NO vertical green-wall smear!).
         wind_state = "gale"
-        abstraction = 0.20 + 0.36 * (u_shot ** 1.6)
-        if ov.get("cut1_f1a_f1b", "A") == "B" and (fe - f24) <= 2:
-            # Candidate B (拖影帧接力): peak relay streak on last 2 frames before Beat 2!
-            abstraction = 0.82
+        abstraction = 0.0
 
     elif shot_id == "05-01b":
-        # Constant-speed pure low-altitude horizontal skim (full chorus energy, 60-80% broad horizontal strokes!)
+        # Opening Scheme B continuation: constant-speed pure low-altitude horizontal skim (+3.5 deg pitch, full speed!)
         wind_state = "gale"
-        abstraction = 0.68
-        if ov.get("cut1_f1a_f1b", "A") == "B" and (f24 - fs) < 2:
-            abstraction = 0.84
+        abstraction = 0.56
         # Beat Impact Stop (Candidate A) ramps last 2-4 frames cleanly to peak dry-brush streak right before Beat 6!
         if ov.get("cut2_f1b_f1c", "A") == "A":
             if (fe - f24) <= 2:
-                abstraction = 0.86
+                abstraction = 0.84
             elif (fe - f24) <= 4:
-                abstraction = 0.78
+                abstraction = 0.72
         else:
             # Candidate B (一笔扫过): wide sunlit-meadow brush wipe on last 4 frames before Beat 6!
             rem = fe - f24
@@ -247,6 +244,24 @@ def get_shot_info_24(f24: int, cut_overrides=None) -> dict:
         cloud_speed = 0.0
         freeze_ref_f24 = 647  # exact final +60 deg frame of F6a (with camera smear stripped in renderer!)
 
+    # Item 2c (chorus1_revision_03.md): Continuous 12fps-quantized cloud drift integral for F5a!
+    # Smoothly eases out over Beat 7.5 -> 8.5 (1 beat) from timelapse (~0.115 rad/s) down to
+    # calm horizontal drift (0.0112 rad/s ~= 0.75% W/s at 24mm), strictly evaluated on 12fps twos!
+    cloud_shift_rad_override = None
+    if shot_id in ("05-05a", "05-05b", "05-05c", "05-05d"):
+        # Quantized 12fps elapsed time inside F5 (starts at f24=354 -> content_f12=177)
+        n_steps_12 = max(0, int(content_f12) - 177)
+        dt_12 = 1.0 / 12.0
+        v_fast = 0.115   # timelapse flow (Beat 0..7.5)
+        v_slow = 0.0112  # calm slow drift: 0.0112 * 853.3 = 9.56 px/s = 0.747% W/s (inside 0.5-1.0% W/s!)
+        acc = -0.34      # starts with sculptural cumulus framed cleanly in upper-left/mid sky opening
+        for st in range(n_steps_12):
+            b_st = (st * dt_12) / BEAT_SEC
+            ease = float(tm.smoothstep(7.5, 8.5, b_st))
+            v_st = v_fast * (1.0 - ease) + v_slow * ease
+            acc += v_st * dt_12
+        cloud_shift_rad_override = float(acc)
+
     return {
         "frame_idx_24": f24,
         "eff_cam_f24": eff_cam_f24,
@@ -265,6 +280,7 @@ def get_shot_info_24(f24: int, cut_overrides=None) -> dict:
         "wind_state": wind_state,
         "abstraction": abstraction,
         "cloud_speed": cloud_speed,
+        "cloud_shift_rad_override": cloud_shift_rad_override,
         "is_grey_placeholder": is_grey,
         "special_mode": smode,
         "freeze_ref_f24": freeze_ref_f24,
@@ -285,24 +301,19 @@ def get_camera_pose_24(f24: int, cut_overrides=None) -> dict:
     u = float(np.clip(lf / max(slen - 1.0, 1.0), 0.0, 1.0))
     b = info["local_beat"]
 
-    if sid == "05-01a":
-        # Stationary elevated camera pitching smoothly DOWN from blue sky (+34 deg) to meadow horizon (-5 deg),
-        # accelerating smoothly into Beat 2 cut (max step 3.01 deg/f <= 5 deg, ZERO 27m dive smash!).
-        x, y = -46.0, -10.5
-        z = float(tm.terrain_height(x, y)) + 4.8
-        pos = np.array([x, y, z], dtype=np.float64)
-        pitch = 34.0 - 39.0 * (0.30 * u + 0.70 * u * u)
-        R = tm.yaw_pitch_roll_matrix(78.0, pitch, 0.0)
-        focal = 24.0
-
-    elif sid == "05-01b":
-        # Constant-speed pure low-altitude horizontal skim (NO yaw/pitch/roll turning, crisp level horizon!)
-        # 80% max speed (~15.3 m/s) across sunlit wind-swept meadow, carrying full speed straight into Beat 6!
-        x = -34.0 + (-6.5 - (-34.0)) * u
-        y = -10.0 + (-4.8 - (-10.0)) * u
+    if sid in ("05-01a", "05-01b"):
+        # chorus1_revision_03.md Item 1 (Opening Scheme B):
+        # Continuous constant-velocity straight-line glide across f24 = 0..65 (~20.85 m/s, 80% max speed),
+        # IDENTICAL position trajectory, z=+0.45m, yaw=78.0 deg, focal=24mm across BOTH 05-01a and 05-01b!
+        # 05-01a looks +50.0 deg higher (+53.5 deg into sky with fast bottom grass tips & finite-distance clouds),
+        # then hard-cuts at Beat 2 (f24=22) directly to 05-01b (+3.5 deg low-altitude meadow skim)!
+        u_f1 = float(np.clip(float(f24) / 65.0, 0.0, 1.0))
+        x = -62.0 + 55.5 * u_f1
+        y = -15.3 + 10.5 * u_f1
         z = float(tm.terrain_height(x, y)) + 0.45
         pos = np.array([x, y, z], dtype=np.float64)
-        R = tm.yaw_pitch_roll_matrix(78.0, 3.5, 0.0)
+        pitch = 53.5 if sid == "05-01a" else 3.5
+        R = tm.yaw_pitch_roll_matrix(78.0, pitch, 0.0)
         focal = 24.0
 
     elif sid == "05-01c":
@@ -370,27 +381,21 @@ def get_camera_pose_24(f24: int, cut_overrides=None) -> dict:
         focal = 24.0
 
     elif sid in ("05-05a", "05-05b", "05-05c", "05-05d"):
+        # Item 2c (chorus1_revision_03.md): Camera faces due North (yaw=90.0 deg, pitch=72.0 deg, stationary on Beat 8-14.5!)
+        # so World East (+X) wind projects 100.0% HORIZONTALLY Left->Right across the sky (ZERO vertical cloud drop)!
         x, y = 0.0, 0.60
         breath = 0.005 * math.sin(2.0 * math.pi * b / 4.0)
         z = float(tm.terrain_height(x, y)) + 0.25 + breath
         pos = np.array([x, y, z], dtype=np.float64)
         if sid == "05-05b":
             focal = 65.0
-            R = tm.yaw_pitch_roll_matrix(42.0, 68.0, 0.0)
+            R = tm.yaw_pitch_roll_matrix(90.0, 72.0, 0.0)
         elif sid == "05-05d":
             focal = 28.0
-            R = tm.yaw_pitch_roll_matrix(42.0, 74.0, 0.0)
+            R = tm.yaw_pitch_roll_matrix(90.0, 72.0, 0.0)
         else:
             focal = 24.0
-            if b <= 8.0:
-                yaw, pitch = 22.0, 68.0
-            elif b <= 12.0:
-                t = float(tm.ease_in_out((b - 8.0) / 4.0))
-                yaw = 22.0 + 18.0 * t
-                pitch = 68.0 + 6.0 * t
-            else:
-                yaw, pitch = 40.0, 74.0
-            R = tm.yaw_pitch_roll_matrix(yaw, pitch, 0.0)
+            R = tm.yaw_pitch_roll_matrix(90.0, 72.0, 0.0)
 
     elif sid == "05-06a":
         # Candidate A (匀速带速硬切 #2): gentle 6f ease-in, then CONSTANT speed 0.50 deg/f straight to +60.0 deg at Beat 58.5!

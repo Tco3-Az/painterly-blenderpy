@@ -12,12 +12,14 @@ best/final_video/
 best/final_video_rev01/
 best/final_video_rev02/
 best/final_video_rev03/
+best/final_video_rev04/
 best/rev03_cut_candidates/*_raw/
 best/rev03_cut_candidates/*_sbs_frames/
 best/rev03_cut_candidates/*.wav
 best/rev01_deliverables/*.zip
 best/rev02_deliverables/*.zip
 best/rev03_deliverables/*.zip
+best/rev04_deliverables/*.zip
 checkpoints/
 rounds/
 *.pyc
