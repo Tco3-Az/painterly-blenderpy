@@ -52,15 +52,17 @@ def _generate_f5_floaters_base():
     #   - Beat 8.0 (18.50s): ~12-16 drops rising smoothly from behind framing grass (NO sudden burst!)
     #   - Anchor 5 (19.17s, f24=460): ~28-36 vivid drops & petals spread across the ENTIRE sky opening!
     #   - End of F5a (21.46s, f24=515): ~48-56 drops filling the whole opening into F6a Frame 1!
+    # Round S4f: Restrained airy static_05 clustering (34 ink dabs + 8 curved white petals = 42 particles,
+    # crisp readable dabs with ZERO 3-6px stardust pinpricks and generous dark-blue sky breathing room!)
     cluster_specs = [
         # (u_x_center, u_y_birth, spread_ux, spread_uy, d_fwd, n_ink, n_pet, v_uy_s, v_ux_s, size_scale)
-        (-0.36, -0.34, 0.07, 0.04, 1.45, 7, 2, 0.195,  0.022, 1.18),  # far-left bold near cluster
-        ( 0.37, -0.34, 0.07, 0.04, 1.55, 7, 2, 0.190, -0.018, 1.15),  # far-right bold near cluster
-        (-0.15, -0.36, 0.06, 0.04, 2.20, 7, 1, 0.185,  0.014, 1.02),  # mid-left rising cluster
-        ( 0.17, -0.36, 0.06, 0.04, 2.35, 7, 1, 0.185, -0.014, 1.00),  # mid-right rising cluster
-        (-0.49, -0.04, 0.05, 0.08, 2.75, 6, 1, 0.155,  0.105, 0.96),  # upper-left wing emerging from left grass!
-        ( 0.50, -0.02, 0.05, 0.08, 2.85, 6, 1, 0.155, -0.100, 0.94),  # upper-right wing emerging from right grass!
-        ( 0.01, -0.38, 0.11, 0.04, 3.50, 6, 2, 0.155,  0.008, 0.90),  # distant deep-sky accent cluster
+        (-0.36, -0.34, 0.07, 0.04, 1.45, 5, 2, 0.195,  0.022, 1.24),  # far-left bold near cluster
+        ( 0.37, -0.34, 0.07, 0.04, 1.55, 5, 1, 0.190, -0.018, 1.22),  # far-right bold near cluster
+        (-0.15, -0.36, 0.06, 0.04, 2.20, 5, 1, 0.185,  0.014, 1.12),  # mid-left rising cluster
+        ( 0.17, -0.36, 0.06, 0.04, 2.35, 5, 1, 0.185, -0.014, 1.10),  # mid-right rising cluster
+        (-0.49, -0.04, 0.05, 0.08, 2.75, 5, 1, 0.155,  0.105, 1.06),  # upper-left wing emerging from left grass!
+        ( 0.50, -0.02, 0.05, 0.08, 2.85, 5, 1, 0.155, -0.100, 1.04),  # upper-right wing emerging from right grass!
+        ( 0.01, -0.38, 0.10, 0.04, 3.25, 4, 1, 0.155,  0.008, 1.02),  # distant deep-sky accent cluster
     ]
 
     raw_g2 = []
@@ -81,9 +83,10 @@ def _generate_f5_floaters_base():
             vel = up * (v_u * d_use) + right * (v_r * d_use) + fwd * (0.03 * d_use)
 
             if kind == "ink":
-                rad_m = float(rng.uniform(0.017, 0.038)) * ssc * (d_use / 2.2) ** 0.45
+                # Keep every dab bold & painterly (zero tiny 3-6px stardust pinpricks!)
+                rad_m = float(rng.uniform(0.025, 0.045)) * ssc * (d_use / 2.2) ** 0.45
             else:
-                rad_m = float(rng.uniform(0.024, 0.042)) * ssc * (d_use / 2.2) ** 0.45
+                rad_m = float(rng.uniform(0.026, 0.044)) * ssc * (d_use / 2.2) ** 0.45
             raw_g2.append((kind, p0, vel, rad_m))
 
     # Shuffle deterministically and assign strictly even staggered birth times (at most 1-2 per 12fps step!)
@@ -104,16 +107,16 @@ def _generate_f5_floaters_base():
         })
         fid += 1
 
-    # Float ③ (F5 Beat 12.0-14.5): 5 close hero drops + 1 close petal sweeping past foreground lens
-    # Strictly spawned BELOW the bottom screen edge (uy0 <= -0.54) so they enter cleanly from off-screen bottom!
+    # Float ③ (F5 Beat 12.0-14.5): 5 close hero drops + 1 close petal emerging cleanly from behind bottom dark grass
+    # (behind_grass=True eliminates bottom-edge clipped petals & drops pasted on top of dark grass!)
     close_specs = [
         # (kind, d_fwd, ux0, uy0, rad_m, b0, v_uy_s)
-        ("ink",   0.26, -0.34, -0.54, 0.0085, 11.9, 0.34),
-        ("ink",   0.29,  0.38, -0.55, 0.0095, 12.3, 0.32),
-        ("petal", 0.24,  0.08, -0.54, 0.0145, 12.6, 0.35),
-        ("ink",   0.25, -0.14, -0.56, 0.0082, 12.9, 0.34),
-        ("ink",   0.31,  0.22, -0.55, 0.0098, 13.2, 0.33),
-        ("ink",   0.27, -0.44, -0.54, 0.0088, 13.5, 0.35),
+        ("ink",   0.26, -0.30, -0.44, 0.0085, 11.8, 0.34),
+        ("ink",   0.29,  0.34, -0.45, 0.0092, 12.2, 0.32),
+        ("petal", 0.24,  0.08, -0.46, 0.0145, 12.5, 0.35),
+        ("ink",   0.25, -0.14, -0.48, 0.0082, 12.9, 0.34),
+        ("ink",   0.31,  0.22, -0.47, 0.0094, 13.3, 0.33),
+        ("ink",   0.27, -0.40, -0.45, 0.0086, 13.6, 0.35),
     ]
     for kind, d_fwd, ux0, uy0, sz_m, b0, v_uy in close_specs:
         p0 = cam_base + fwd * d_fwd + right * (ux0 * d_fwd) + up * (uy0 * d_fwd)
@@ -125,7 +128,7 @@ def _generate_f5_floaters_base():
             "rot0": float(rng.uniform(0.0, 2.0 * math.pi)),
             "rot_vel": float(rng.uniform(-1.1, 1.1)),
             "t_start_beat": float(b0),
-            "behind_grass": False,
+            "behind_grass": True,
         })
         fid += 1
 

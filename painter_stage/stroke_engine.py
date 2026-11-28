@@ -578,17 +578,23 @@ def build_sky_background(H, W, cam_R, focal_mm, sensor_w_mm, sky):
     g_r = float(sky["grass_tint"][0])
     amix = float(sky["ambient_mix"])
     if g_r > 1.02 and amix < 0.32:
-        w2 = float(np.clip((g_r - 1.02) / 0.08, 0.0, 1.0))
+        w2 = float(np.clip((g_r - 1.02) / 0.16, 0.0, 1.0))
         sd = sky["sun_dir"]
         sd = sd / (np.linalg.norm(sd) + 1e-8)
         sun_dot = np.clip(rx * float(sd[0]) + ry * float(sd[1]) + rz * float(sd[2]), -1.0, 1.0)
-        # Sun-side sky glows warm luminous afternoon gold; opposite high sky shifts airy pale cool cream-sky!
-        t_warm = np.clip((sun_dot + 0.25) / 1.15, 0.0, 1.0)
+        # Round S4f: Radiant luminous Swedish afternoon gold (ZERO dusty khaki/grey from zenith blue mixing!)
+        # Sweeps smoothly from sunlit pale gold (west/left) -> warm luminous cream-ivory (center) -> soft airy pale sky (far right)
+        t_warm = np.clip((sun_dot + 0.80) / 1.15, 0.0, 1.0)
         t_warm = t_warm * t_warm * (3.0 - 2.0 * t_warm)
-        c_cool_zen = np.array([0.92, 0.90, 0.75], dtype=np.float32)  # airy pale sunlit warm cream-gold zenith (zero grey!)
-        c_warm_sun = np.array([0.99, 0.81, 0.44], dtype=np.float32)  # luminous warm amber-gold glow toward horizon/sun
-        dir_tint = c_cool_zen[None, None, :] * (1.0 - t_warm[..., None]) + c_warm_sun[None, None, :] * t_warm[..., None]
-        bg = bg * (1.0 - 0.62 * w2) + dir_tint * (0.62 * w2)
+        c_cool_sky = np.array([0.705, 0.820, 0.925], dtype=np.float32)  # airy high pale sky blue at far-east corner
+        c_mid_crm  = np.array([0.985, 0.955, 0.855], dtype=np.float32)  # clean sunlit cream-ivory bridge
+        c_warm_sun = np.array([0.992, 0.892, 0.595], dtype=np.float32)  # radiant luminous pale golden sunlight
+        t1 = np.clip(t_warm / 0.32, 0.0, 1.0)[..., None]
+        t2 = np.clip((t_warm - 0.32) / 0.68, 0.0, 1.0)[..., None]
+        seg1 = c_cool_sky[None, None, :] * (1.0 - t1) + c_mid_crm[None, None, :] * t1
+        seg2 = c_mid_crm[None, None, :] * (1.0 - t2) + c_warm_sun[None, None, :] * t2
+        dir_tint = np.where((t_warm < 0.32)[..., None], seg1, seg2)
+        bg = bg * (1.0 - 0.95 * w2) + dir_tint * (0.95 * w2)
 
     return np.clip(bg, 0.035, 0.96).astype(np.float32)
 
@@ -1843,6 +1849,25 @@ def render_painterly_frame(cache_npz_path, anchors, brushes, params=None,
             orig_l = max(math.hypot(x1 - x0, y1 - y0), 1e-4)
             sag = float(anchors["bend"][idx]) * orig_l * 0.14
 
+            # Round S4f: On upward zenith shots (05-05a/05-04b), orient sky brushstrokes radially/diagonally toward
+            # upper zenith dome (matching static_04 upward-vault perspective instead of flat horizontal horizon bands!)
+            if (shot == "F5" or info.get("shot_id") == "05-04b") and not is_f2_roll:
+                cx_m, cy_m = 0.5 * (x0 + x1), 0.5 * (y0 + y1)
+                rx_z = cx_m - 0.50 * W
+                ry_z = cy_m - 0.24 * H
+                rn_z = math.hypot(rx_z, ry_z) + 1e-4
+                if rn_z > 0.06 * H:
+                    ux_z, uy_z = rx_z / rn_z, ry_z / rn_z
+                    # Blend 58% radial zenith convergence with gentle organic diagonal sweep
+                    ang_s = math.atan2(uy_z, ux_z) + 0.26 * math.sin(float(anchors["id"][idx]) * 0.37)
+                    ux_f, uy_f = math.cos(ang_s), math.sin(ang_s)
+                    l_z = max(orig_l, 0.20 * W)
+                    x0 = cx_m - 0.50 * l_z * ux_f
+                    y0 = cy_m - 0.50 * l_z * uy_f
+                    x1 = cx_m + 0.50 * l_z * ux_f
+                    y1 = cy_m + 0.50 * l_z * uy_f
+                    sag = float(anchors["bend"][idx]) * l_z * 0.08
+
             if is_f2_roll:
                 # Item 13: Preserve F2 rotating sky along unified rotational camera field (short straight wide strokes!)
                 cx_m, cy_m = 0.5 * (x0 + x1), 0.5 * (y0 + y1)
@@ -1886,18 +1911,23 @@ def render_painterly_frame(cache_npz_path, anchors, brushes, params=None,
 
             rc = float(anchors["rand_color"][idx])
             is_sky2_gold = (float(sky["grass_tint"][0]) > 1.02 and float(sky["ambient_mix"]) < 0.32)
+            sky_alp_use = params["sky_stroke_alpha"]
             if is_sky2_gold:
-                # Item 7: Sample directional sunlit sky_bg + painterly gold/cream tonal variation so Sky 2 NEVER reads as flat sand!
+                # Round S4f: Luminous sunlit watercolor sky brushwork (ZERO dusty beige/grey!)
                 mx_i = int(np.clip(round(0.5 * (x0 + x1)), 0, W - 1))
                 my_i = int(np.clip(round(0.5 * (y0 + y1)), 0, H - 1))
                 base_c = sky_bg[my_i, mx_i]
-                col = np.clip(base_c * (1.0 + 0.052 * rc) + np.array([0.045, 0.022, -0.048], dtype=np.float32) * rc, 0.04, 0.96).astype(np.float32)
-                v_str = 0.045
+                if rc >= 0.0:
+                    col = np.clip(base_c * (1.0 + 0.028 * rc) + np.array([0.022, 0.020, 0.010], dtype=np.float32) * rc, 0.06, 0.96).astype(np.float32)
+                else:
+                    col = np.clip(base_c * (1.0 + 0.020 * rc) + np.array([0.018, 0.008, -0.018], dtype=np.float32) * (-rc), 0.06, 0.96).astype(np.float32)
+                v_str = 0.036
+                sky_alp_use = min(sky_alp_use, 0.56)
             else:
                 el_rad = float(anchors["aux"][idx])
                 base_c = pal.sky_gradient_color(el_rad, sky)
                 col = np.clip(base_c * (1.0 + 0.036 * rc) + (sky["horizon"] - sky["zenith"]) * (0.045 * rc), 0.03, 0.96).astype(np.float32)
-            draw_curved_stroke(sky_canvas, x0, y0, x1, y1, sag, min(hw, 0.062 * H), b_tex, col, None, params["sky_stroke_alpha"],
+            draw_curved_stroke(sky_canvas, x0, y0, x1, y1, sag, min(hw, 0.062 * H), b_tex, col, None, sky_alp_use,
                                val_mod_tex=v_tex, val_strength=v_str)
 
     # A2. Western Sea Line (type=8)
@@ -1933,21 +1963,36 @@ def render_painterly_frame(cache_npz_path, anchors, brushes, params=None,
             is_fly = float(anchors["aux"][idx]) > 0.5
             is_dark_cld = int(anchors["color_tier"][idx]) < 1
             anc_c_id = int(anchors["id"][idx])
+            # Round S4f: On F5 upward gaze, skip stiff protruding forked fishtail flyaways & softly blend broad gouache clouds!
+            if shot == "F5" and is_fly:
+                continue
             hw = 0.5 * (float(anchors["width"][idx]) * f_px / z_d) * params["cloud_scale"]
-            hw = float(np.clip(hw, 0.011 * H if is_fly else 0.024 * H, 0.090 * H))
+            hw = float(np.clip(hw, 0.014 * H if is_fly else 0.024 * H, 0.090 * H))
+            if is_fly:
+                hw *= 0.74
             b_idx = int(anchors["brush_id"][idx]) % len(cloud_brushes)
-            # Round S2: Upgraded double-feathered Strassmann gouache cloud brush + crisp dry sweep flyaways!
-            b_tex = sweep_brushes[b_idx] if is_fly else cloud_brushes[b_idx]
-            v_tex = (sweep_vals[b_idx] if is_fly else cloud_vals[b_idx]) if cloud_vals is not None else None
-            # Round S3b: Wrap cool periwinkle shadow snugly along lower-right thickness (matching static_01, zero detached step!)
+            # Use Strassmann broad flat gouache on F5 zenith clouds (eliminates fine-hair anti_02 ends like static_04!)
+            if shot == "F5":
+                b_tex = flat_brushes[b_idx % len(flat_brushes)]
+                v_tex = flat_vals[b_idx % len(flat_vals)] if flat_vals is not None else None
+            else:
+                b_tex = cloud_brushes[b_idx]
+                v_tex = cloud_vals[b_idx] if cloud_vals is not None else None
+            # Round S3b/S4f: Wrap cool periwinkle/warm-cream shadow snugly into cloud volume (zero flat sticker bar!)
             if is_dark_cld and not is_fly:
-                y0 += hw * 0.14
-                y1 += hw * 0.14
-                x0 += hw * 0.21
-                x1 += hw * 0.21
-                hw *= 1.04
-            # Organic left/right flyaway variation (matches static_01 where center & right clouds stream left wisps,
-            # eliminating Round S1's mechanical all-rightward bristle comb!)
+                if shot == "F5":
+                    y0 += hw * 0.08
+                    y1 += hw * 0.08
+                    x0 += hw * 0.12
+                    x1 += hw * 0.12
+                    hw *= 1.12
+                else:
+                    y0 += hw * 0.14
+                    y1 += hw * 0.14
+                    x0 += hw * 0.21
+                    x1 += hw * 0.21
+                    hw *= 1.04
+            # Organic left/right flyaway variation (matches static_01!)
             if not is_f2_roll:
                 cx_norm = 0.5 * (x0 + x1) / float(W)
                 flip_dir = (is_fly and cx_norm > 0.30) or ((not is_fly) and ((anc_c_id % 3) == 0))
@@ -2594,7 +2639,7 @@ def render_painterly_frame(cache_npz_path, anchors, brushes, params=None,
             dvy *= vboost
             f_records.append((float(fz[0]), fl, float(fx[0]), float(fy[0]), dvx, dvy))
 
-        f_records.sort(key=lambda r: -r[0])
+        f_records.sort(key=lambda r: (1 if r[1]["kind"] == "petal" else 0, -r[0]))
 
         night_k = float(np.clip((float(sky["ambient_mix"]) - 0.32) / 0.48, 0.0, 1.0))
         if sa >= 4:
@@ -2605,8 +2650,9 @@ def render_painterly_frame(cache_npz_path, anchors, brushes, params=None,
         ink_rim = (day_rim * (1.0 - night_k) + pal.INK_NIGHT_RIM * night_k).astype(np.float32)
         ink_fade_max = 0.14 if night_k > 0.5 else 0.36
 
-        pet_col = (pal.FLOWER_WHITE * (1.0 - 0.26 * sky["ambient_mix"]) + sky["cloud_light"] * (0.26 * sky["ambient_mix"])).astype(np.float32)
-        pet_shad = (pal.FLOWER_CORE * (1.0 - 0.32 * sky["ambient_mix"]) + sky["cloud_dark"] * (0.32 * sky["ambient_mix"])).astype(np.float32)
+        # Round S4c: Keep white wildflower petals crisp warm paper-white even in night sky (max 10% tint, zero grey overlap slice!)
+        pet_col = (pal.FLOWER_WHITE * (1.0 - 0.10 * sky["ambient_mix"]) + sky["cloud_light"] * (0.10 * sky["ambient_mix"])).astype(np.float32)
+        pet_shad = (pal.FLOWER_CORE * (1.0 - 0.14 * sky["ambient_mix"]) + sky["cloud_dark"] * (0.14 * sky["ambient_mix"])).astype(np.float32)
 
         ink_vars = brushes.get("ink_var", None)
         pet_vars = brushes.get("petal_var", None)
@@ -2639,45 +2685,61 @@ def render_painterly_frame(cache_npz_path, anchors, brushes, params=None,
             if fl["kind"] == "ink":
                 c_b = pal.apply_aerial_perspective(ink_body, fz, sky, near_start=12.0, far_scale=65.0, max_fade=ink_fade_max).astype(np.float32)
                 c_r = pal.apply_aerial_perspective(ink_rim, fz, sky, near_start=12.0, far_scale=65.0, max_fade=ink_fade_max).astype(np.float32)
-                if (still_w >= 0.45 and vel_px > 1.4 and not is_mac and shot != "F3" and has_ink_streak):
+                # Round S4c: Dreamy slow 05-05a drops use 100% irregular matte paper-soaked watercolor ink_alpha;
+                # F6 fast-rising & frozen drops use rebuilt Pac-Man-free full-width paper-tooth ink_streak!
+                use_streak = (
+                    still_w >= 0.45 and not is_mac and shot == "F6" and vel_px > 1.4 and has_ink_streak
+                )
+                if use_streak:
                     ux_b, uy_b = -dvx / (vel_px + 1e-5), -dvy / (vel_px + 1e-5)
                     ang_s = math.atan2(uy_b, ux_b)
-                    rx_cap = rad_px * min(p_max_diam, 1.85) * 0.88
-                    rx_s = min(rx_cap, rad_px * 1.16 + vel_px * 0.34 * still_w)
-                    ry_s = rad_px * 1.04
-                    cx_s = fx + 0.44 * rx_s * ux_b
-                    cy_s = fy + 0.44 * rx_s * uy_b
+                    rx_cap = rad_px * min(p_max_diam, 1.66) * 0.90
+                    rx_s = min(rx_cap, rad_px * 1.14 + vel_px * 0.28 * still_w)
+                    ry_s = rad_px * 1.02
+                    cx_s = fx + 0.34 * rx_s * ux_b
+                    cy_s = fy + 0.34 * rx_s * uy_b
                     sv_t = brushes["ink_streak_var"][bi] if "ink_streak_var" in brushes else None
+                    alp_d = 0.95 if rad_px >= 10.0 else 0.88
                     draw_stamp(canvas, cx_s, cy_s, rx_s, ry_s, ang_s,
                                brushes["ink_streak_alpha"][bi], c_b,
-                               edge_tex=brushes["ink_streak_edge"][bi], col_edge=c_r, alpha_scale=0.99,
-                               val_tex=sv_t, val_strength=0.28)
+                               edge_tex=brushes["ink_streak_edge"][bi], col_edge=c_r, alpha_scale=alp_d,
+                               val_tex=sv_t, val_strength=0.34)
                 else:
-                    rx_d, ry_d, ang_d = rad_px, rad_px, fl["rot_rad"]
+                    if shot == "F5" and not is_mac:
+                        rad_use = float(np.clip(rad_px * (1.40 if rad_px >= 9.0 else 1.18), 2.4, 0.052 * H))
+                    else:
+                        rad_use = rad_px
+                    rx_d, ry_d, ang_d = rad_use, rad_use, fl["rot_rad"]
                     if not is_mac and cam_spd_w > 0.015 and params["enable_motion_stretch"]:
                         cu, cv, cloc = eval_camera_field_at(fx, fy, m_prof, W, H, is_sky=False)
                         if cloc > 2.0:
-                            extra = min(max_tail_px * 0.5, rad_px * max_obj_frac * 0.72, cloc * 0.14)
-                            rx_d = rad_px + extra
-                            ry_d = rad_px * 0.94
+                            extra = min(max_tail_px * 0.45, rad_use * max_obj_frac * 0.65, cloc * 0.12)
+                            rx_d = rad_use + extra
+                            ry_d = rad_use * 0.94
                             ang_d = math.atan2(cv, cu)
                     v_t = ink_vars[bi] if ink_vars is not None else None
+                    alp_d = 0.95 if (is_mac or rad_use >= 14.0) else 0.88
                     draw_stamp(canvas, fx, fy, rx_d, ry_d, ang_d,
                                brushes["ink_alpha"][bi], c_b,
-                               edge_tex=brushes["ink_edge"][bi], col_edge=c_r, alpha_scale=0.99,
-                               val_tex=v_t, val_strength=(0.44 if is_mac else 0.28))
+                               edge_tex=brushes["ink_edge"][bi], col_edge=c_r, alpha_scale=alp_d,
+                               val_tex=v_t, val_strength=(0.40 if is_mac else 0.34))
             else:
                 v_t = pet_vars[bi] if pet_vars is not None else None
-                rx_p = rad_px * 1.42
-                ry_p = rad_px * 0.78
+                # Round S4d: Organic near-to-far size & slenderness variety per petal (matching static_05 graceful arcs!)
+                p_rng = np.random.default_rng(fid_h * 31 + 7)
+                p_len_mul = float(p_rng.uniform(1.18, 2.05))
+                p_wid_mul = float(p_rng.uniform(0.62, 0.96))
+                p_sz_jit = float(p_rng.uniform(0.76, 1.38)) if (shot == "F5" and not is_mac) else 1.0
+                rx_p = rad_px * p_len_mul * p_sz_jit
+                ry_p = rad_px * p_wid_mul * p_sz_jit
                 ang_p = fl["rot_rad"]
-                if still_w >= 0.45 and vel_px > 2.2 and not is_mac and shot != "F3":
-                    rx_p = min(rad_px * p_max_diam * 0.92, rx_p + vel_px * 0.26 * still_w)
+                if shot == "F6" and still_w >= 0.45 and vel_px > 2.2 and not is_mac:
+                    rx_p = min(rad_px * 1.65, rx_p + vel_px * 0.18 * still_w)
                     ang_p = math.atan2(-dvy, -dvx)
                 draw_stamp(canvas, fx, fy, rx_p, ry_p, ang_p,
                            brushes["petal"][bi], pet_col,
-                           edge_tex=None, col_edge=pet_shad, alpha_scale=0.96,
-                           val_tex=v_t, val_strength=(0.30 if is_mac else 0.14))
+                           edge_tex=None, col_edge=pet_shad, alpha_scale=0.98,
+                           val_tex=v_t, val_strength=(0.24 if is_mac else 0.08))
 
     # Item 2: Draw F5a behind_grass drops/petals BEFORE upward framing grass so they visibly emerge from behind dark grass!
     behind_fl = [fl for fl in all_floaters if fl.get("behind_grass", False)]

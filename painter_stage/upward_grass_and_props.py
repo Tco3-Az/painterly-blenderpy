@@ -18,22 +18,24 @@ import palette as pal
 
 
 def _draw_tapered_blade(canvas, x0, y0, x1, y1, sag_px, hw_root, hw_tip, brush_tex, col_body,
-                        col_rim=None, alpha=0.96, val_tex=None, val_strength=0.04,
-                        sample_bilinear_fn=None):
-    """Draw ONE wide-root -> tapered-tip painterly grass stroke (NEVER two-ended thin sliver!).
-    Optional crisp sunlit/skylit backlit rim highlight along one sky-facing flank (Item 16.2 cue #6, NO glow!).
+                        col_rim=None, alpha=1.0, val_tex=None, val_strength=0.04,
+                        sample_bilinear_fn=None, dry_tip=False):
+    """Round S4f: Crisp 100% OPAQUE hand-painted gouache meadow grass stem & bristle blade!
+      - Strictly 100% solid opaque gouache interior (ZERO fuzzy alpha fade, ZERO cellophane overlap!)
+      - Crisp ~1.1px AA edge + natural organic gouache wobble + bold backlit sunlit/moonlit rim!
+      - True tapered point at tip (ZERO blunt square fence planks, ZERO Gaussian blurry tips!)
     """
     H, W, _ = canvas.shape
     dx = x1 - x0
     dy = y1 - y0
     L = math.hypot(dx, dy)
-    if L < 4.0 or hw_root < 1.0:
+    if L < 5.0 or hw_root < 0.7:
         return
     tx, ty = dx / L, dy / L
     nx, ny = -ty, tx
     mx = 0.5 * (x0 + x1) + sag_px * nx
     my = 0.5 * (y0 + y1) + sag_px * ny
-    pad = max(hw_root, hw_tip) + 2.0
+    pad = max(hw_root, hw_tip) + abs(sag_px) * 0.28 + 3.0
     bx0 = max(0, int(math.floor(min(x0, x1, mx) - pad)))
     bx1 = min(W, int(math.ceil(max(x0, x1, mx) + pad)))
     by0 = max(0, int(math.floor(min(y0, y1, my) - pad)))
@@ -47,83 +49,92 @@ def _draw_tapered_blade(canvas, x0, y0, x1, y1, sag_px, hw_root, hw_tip, brush_t
     u = xs[None, :] * (tx * inv_L) + ys[:, None] * (ty * inv_L)
     d = xs[None, :] * nx + ys[:, None] * ny
 
-    # Linearly-to-smoothly tapered half-width: BROAD at off-screen root (u=0), graceful pointed tip at u=1!
+    # Graceful natural meadow-grass stem taper down to crisp fine tip (ZERO blunt cutoffs!)
     u_c = np.clip(u, 0.0, 1.0)
-    hw_u = hw_root * ((1.0 - u_c) ** 0.78) + hw_tip * (u_c ** 0.78)
-    if abs(sag_px) > 0.6:
-        y_c = (4.0 * sag_px) * u * (1.0 - u)
-        slope = (4.0 * sag_px * inv_L) * (1.0 - 2.0 * u)
-        v = (d - y_c) / (np.maximum(hw_u, 0.8) * np.sqrt(1.0 + slope * slope))
+    hw_u = hw_root * np.power(np.maximum(1.0 - u_c, 0.0), 0.82) + hw_tip * np.power(u_c, 0.82)
+    if abs(sag_px) > 0.5:
+        y_c = (4.0 * sag_px) * u * (1.0 - u) + (0.22 * sag_px) * (u * u * (1.0 - 0.5 * u))
+        slope = (4.0 * sag_px * inv_L) * (1.0 - 2.0 * u) + (0.22 * sag_px * inv_L) * (2.0 * u - 1.5 * u * u)
+        v = (d - y_c) / (np.maximum(hw_u, 0.55) * np.sqrt(1.0 + slope * slope))
     else:
-        v = d / np.maximum(hw_u, 0.8)
+        v = d / np.maximum(hw_u, 0.55)
 
-    mask = (u >= 0.0) & (u <= 1.0) & (v >= -1.0) & (v <= 1.0)
+    mask = (u >= 0.0) & (u <= 1.0) & (v >= -1.08) & (v <= 1.08)
     if not mask.any():
         return
 
     u_m = u[mask]
     v_m = v[mask]
-    vf = 0.5 * v_m + 0.5
-    # Broad solid root core + crisp brush texture near tip & edges so borders seal solidly with ZERO sky gaps!
-    b_a = sample_bilinear_fn(brush_tex, u_m, vf)
-    root_solid = np.clip((0.55 - u_m) / 0.30, 0.0, 1.0) * np.clip((0.92 - np.abs(v_m)) / 0.14, 0.0, 1.0)
-    raw_a = np.maximum(b_a, root_solid * 0.96)
-    # Crisp opaque gouache silhouette cutoff completely eliminates semi-transparent green-over-blue cyan fringe!
-    a = np.clip((raw_a - 0.46) / 0.035, 0.0, 1.0) * alpha
+
+    # Subtle hand-drawn gouache edge undulation + pixel-crisp 1.05px AA (ZERO blurry airbrush tips!)
+    wob = 0.036 * np.sin(u_m * 14.0 + (x0 + y0) * 0.07) + 0.022 * np.cos(u_m * 29.0 + y1 * 0.05)
+    dist_in = (1.0 + wob) - np.abs(v_m)
+    tip_px = (1.0 - u_m) * L
+    tip_in = np.clip(tip_px / 1.2, 0.0, 1.0)
+    edge_px = np.maximum(hw_u[mask], 0.62)
+    a = np.clip((dist_in * edge_px) / 1.05, 0.0, 1.0) * tip_in * alpha
+
+    keep = a > 0.03
+    if not np.any(keep):
+        return
+    a = a[keep]
+    u_m = u_m[keep]
+    v_m = v_m[keep]
+    mask_idx = np.where(mask)
+    my_k = mask_idx[0][keep]
+    mx_k = mask_idx[1][keep]
 
     col = np.broadcast_to(col_body[None, :], (len(u_m), 3)).copy()
-    if val_tex is not None and val_strength > 1e-4:
-        vm = sample_bilinear_fn(val_tex, u_m, vf) * float(val_strength)
-        col = np.clip(col * (1.0 + vm[:, None]), 0.035, 0.95)
+    if val_tex is not None and val_strength > 1e-4 and sample_bilinear_fn is not None:
+        vf = np.clip(0.5 * v_m + 0.5, 0.0, 1.0)
+        v_raw = sample_bilinear_fn(val_tex, u_m, vf)
+        col = np.clip(col * (1.0 + v_raw[:, None] * float(val_strength) + 0.025 * u_m[:, None]), 0.038, 0.94)
 
-    # Backlit rim highlight: thin bright pigment line along the sky-facing edge (|v| in [0.70, 0.96], u > 0.18)!
     if col_rim is not None:
-        rim_w = np.clip((np.abs(v_m) - 0.70) / 0.24, 0.0, 1.0) * np.clip((u_m - 0.16) / 0.28, 0.0, 1.0)
-        col = col * (1.0 - 0.78 * rim_w[:, None]) + col_rim[None, :] * (0.78 * rim_w[:, None])
+        # Bold crisp backlit sunlit / moonlit edge highlight along stem side (exact static_04 & static_05 volume!)
+        rim_w = np.clip((v_m - 0.52) / 0.24, 0.0, 1.0) * np.clip((0.92 - u_m) / 0.14, 0.0, 1.0)
+        col = col * (1.0 - 0.80 * rim_w[:, None]) + col_rim[None, :] * (0.80 * rim_w[:, None])
 
     patch = canvas[by0:by1, bx0:bx1]
-    dst = patch[mask]
-    patch[mask] = dst + (col - dst) * a[:, None]
+    dst = patch[my_k, mx_k]
+    patch[my_k, mx_k] = dst + (col - dst) * a[:, None]
 
 
 def draw_upward_framing_grass(canvas, W, H, sky, brushes, frame_idx, shot,
                               roll_deg=0.0, cam_field=None, abstraction=0.0,
                               b_state=0, b_pos_px=1.0, sample_bilinear_fn=None):
-    """Item 16.2: Dedicated 3-layer dense backlit upward-looking grass framing for F2, F5a, F5d!
-    Covers ~45-50% of frame from 3-4 borders with roots strictly OFF-SCREEN, 3 clear width/value tiers
-    (>2x width jump each), leaving an organic irregular off-center sky opening converging toward zenith!
+    """Round S4f: Authentic 100% OPAQUE sculpted meadow-grass tuft framing matching static_04 & static_05!
+      - Continuous horseshoe angular perimeter (upper-right -> bottom -> upper-left; ZERO diagonal corner gaps,
+        ZERO top-center hanging palm bangs, ZERO square blunt fence planks, ZERO soft blurry faded tips!)
+      - Each wild meadow clump pairs broad solid rim-lit foreground stalks (sealing lower corners & bottom edge
+        naturally with ZERO triangular bottom leaks!) with fanned crisp tapered dry-brush sub-blades & fine outer tips!
+      - Strong sunlit golden-olive rim in Sky 1, warm golden-amber sunlight in Sky 2, and crisp cool moonlit
+        slate-blue rim in Sky 4 & Sky 5 (matching static_05's sculptural nocturnal grass volume!).
     """
-    if shot == "F2":
-        # Item 2a (chorus1_revision_03.md): Use a quasi-circular sky opening in PIXEL space so
-        # rigid 0->120 deg rotation keeps grass length & coverage rock-steady (variation <= 5% << 10%)!
-        ocx = 0.50 * W
-        ocy = 0.49 * H
-        base_rx = 0.375 * H
-        base_ry = 0.375 * H
-    else:
-        ocx = 0.515 * W
-        ocy = 0.425 * H
-        base_rx = 0.265 * W
-        base_ry = 0.285 * H
-
-    # Color palette for the 3 backlit grass layers reacting smoothly to Skies 1 -> 2 -> 3 -> 4 -> 5!
     amix = float(sky["ambient_mix"])
-    if amix < 0.45:
-        # Daytime / Afternoon Gold / Twilight backlit warm olive-greens (0.00% cyan over Sky 1!)
-        g_far_body  = pal.grass_color_for_sky(pal.GRASS_MID * 0.92 + pal.GRASS_BRIGHT * 0.08, sky)
-        g_mid_body  = pal.grass_color_for_sky(pal.GRASS_DARK * 0.86 + pal.GRASS_MID * 0.14, sky)
-        g_near_body = pal.grass_color_for_sky(pal.GRASS_DARK * 0.68, sky)
-        for arr in (g_far_body, g_mid_body, g_near_body):
-            arr[0] = min(0.92, max(arr[0] * 1.26, arr[1] * 1.03))
-            arr[2] = min(arr[2] * 0.30, arr[1] * 0.30)
-        g_rim = pal.grass_color_for_sky(pal.GRASS_BRIGHT * 1.05, sky)
-        g_rim = np.clip(g_rim * np.array([1.18, 1.01, 0.36], dtype=np.float32), 0.06, 0.94)
+    is_night = (amix >= 0.45)
+    is_sky2 = (not is_night) and (float(sky["grass_tint"][0]) > 1.06)
+
+    if not is_night:
+        c_deep = pal.grass_color_for_sky(pal.GRASS_DARK * 0.72, sky)
+        c_mid  = pal.grass_color_for_sky(pal.GRASS_DARK * 0.40 + pal.GRASS_MID * 0.60, sky)
+        c_lit  = pal.grass_color_for_sky(pal.GRASS_MID * 0.68 + pal.GRASS_BRIGHT * 0.32, sky)
+        for arr in (c_deep, c_mid, c_lit):
+            arr[0] = min(0.92, max(arr[0] * (1.16 if is_sky2 else 1.12), arr[1] * (0.99 if is_sky2 else 0.94)))
+            arr[2] = min(arr[2] * (0.30 if is_sky2 else 0.36), arr[1] * 0.36)
+        c_rim = pal.grass_color_for_sky(pal.GRASS_BRIGHT * 1.02, sky)
+        if is_sky2:
+            c_rim = np.clip(c_rim * np.array([1.18, 1.06, 0.36], dtype=np.float32) + np.array([0.08, 0.05, 0.0], dtype=np.float32), 0.10, 0.94)
+        else:
+            c_rim = np.clip(c_rim * np.array([1.14, 1.04, 0.36], dtype=np.float32), 0.08, 0.92)
     else:
-        # White Night / Deepest Blue nocturnal backlit grass silhouettes (soft organic moonlit-olive-slate, NOT harsh black spikes!)
-        g_far_body  = np.clip(sky["zenith"] * 0.78 + np.array([0.045, 0.062, 0.068], dtype=np.float32), 0.04, 0.42)
-        g_mid_body  = np.clip(sky["zenith"] * 0.58 + np.array([0.032, 0.044, 0.052], dtype=np.float32), 0.038, 0.32)
-        g_near_body = np.clip(sky["zenith"] * 0.40 + np.array([0.020, 0.028, 0.038], dtype=np.float32), 0.035, 0.22)
-        g_rim       = np.clip(sky["horizon"] * 0.82 + np.array([0.05, 0.07, 0.075], dtype=np.float32), 0.08, 0.58)
+        # Authentic static_05 deep midnight-indigo stems + crisp moonlit slate-blue backlit edge highlight!
+        z_ref = np.minimum(sky["zenith"], np.array([0.14, 0.23, 0.44], dtype=np.float32))
+        c_deep = np.clip(z_ref * np.array([0.40, 0.39, 0.52], dtype=np.float32), 0.042, 0.16)
+        c_mid  = np.clip(z_ref * np.array([0.48, 0.47, 0.62], dtype=np.float32), 0.048, 0.20)
+        c_lit  = np.clip(z_ref * np.array([0.56, 0.55, 0.72], dtype=np.float32), 0.054, 0.24)
+        # Clear cool moonlit slate-blue rim (matches static_05 left/bottom backlit stems -> 0% cyan/teal!)
+        c_rim  = np.clip(sky["mid_sky"] * np.array([0.82, 0.80, 0.96], dtype=np.float32) + np.array([0.05, 0.05, 0.07], dtype=np.float32), 0.18, 0.58)
 
     rot_rad = math.radians(roll_deg) if shot == "F2" else 0.0
     ca, sa_r = math.cos(rot_rad), math.sin(rot_rad)
@@ -135,24 +146,34 @@ def draw_upward_framing_grass(canvas, W, H, sky, brushes, frame_idx, shot,
         rx, ry = px - cx_s, py - cy_s
         return cx_s + rx * ca - ry * sa_r, cy_s + rx * sa_r + ry * ca
 
+    if shot == "F2":
+        ocx, ocy = 0.50 * W, 0.49 * H
+        base_rx, base_ry = 0.455 * H, 0.455 * H
+    else:
+        # Generous ~74% open zenith sky window matching static_04 / static_05 (bottom grass sits cleanly at y~66-76% H!)
+        ocx, ocy = 0.500 * W, 0.435 * H
+        base_rx, base_ry = 0.455 * W, 0.455 * H
+
     def opening_rad(theta):
         if shot == "F2":
-            # Mild symmetric organic ripples (zero 2-fold aspect elongation that changes area when rotating!)
             mod = (
                 1.00
-                + 0.045 * math.cos(3.0 * theta + 0.5)
-                + 0.040 * math.sin(5.0 * theta - 0.8)
-                + 0.030 * math.cos(7.0 * theta + 1.1)
+                + 0.055 * math.cos(3.0 * theta + 0.5)
+                + 0.048 * math.sin(5.0 * theta - 0.8)
+                + 0.032 * math.cos(7.0 * theta + 1.1)
             )
             return base_rx * mod, base_ry * mod
+        # Strong irregular wild-meadow clump modulation (distinct tall tufts & open valleys like static_04/05!)
         mod = (
             1.00
-            + 0.11 * math.cos(theta + 0.45)
-            - 0.12 * math.sin(theta - 0.30)
-            + 0.13 * math.cos(2.0 * theta - 1.0)
-            + 0.10 * math.sin(3.0 * theta + 0.5)
-            + 0.07 * math.cos(5.0 * theta - 0.8)
+            - 0.06 * math.sin(theta)
+            + 0.085 * math.cos(4.0 * theta + 0.55)
+            + 0.065 * math.sin(7.0 * theta - 0.90)
+            + 0.042 * math.cos(11.0 * theta + 1.35)
         )
+        # Keep upper-left & upper-right side flanks delicately airy like static_04/05 (not sticking far across top corners!)
+        if math.sin(theta) < -0.10:
+            mod *= (1.0 + 0.14 * min(1.0, (-math.sin(theta) - 0.10) / 0.35))
         return base_rx * mod, base_ry * mod
 
     flat_b = brushes["flat"]
@@ -160,96 +181,121 @@ def draw_upward_framing_grass(canvas, W, H, sky, brushes, frame_idx, shot,
     sweep_b = brushes["sweep"]
     sweep_v = brushes.get("sweep_val")
 
-    # Item 2a (chorus1_revision_03.md):
-    # - Grass length, width, count & brush shape MUST stay 100% CONSTANT across the entire F2 shot
-    #   (NEVER inflate width/tips, swap to blunt brushes, or straighten sag as roll speed increases!).
-    # - Express "grass moving in gale" via CONTINUOUS non-looping 12fps physics traveling gust waves
-    #   (incommensurate frequencies along the unified West->East wind axis with clump phase lag!),
-    #   preserving exact blade arc length while rotating rigidly with camera roll!
-    t_phys = float(frame_idx) / 12.0  # frame_idx is content_f12 (strictly 12fps twos!)
+    t_phys = float(frame_idx) / 12.0  # content_f12 (strictly 12fps twos!)
     is_gale = (shot == "F2")
-    wind_amp = 1.0 if is_gale else 0.14  # vigorous continuous gale sway in F2, gentle calm air in F5!
+    wind_amp = 1.0 if is_gale else 0.14
 
-    rng = np.random.default_rng(16202027 if shot != "F2" else 16202022)
+    rng = np.random.default_rng(16202073 if shot != "F2" else 16202022)
+
+    def border_root_pt(cos_t, sin_t, margin_frac):
+        tx_hit = ((W - ocx) / cos_t) if cos_t > 1e-4 else ((-ocx / cos_t) if cos_t < -1e-4 else 1e9)
+        ty_hit = ((H - ocy) / sin_t) if sin_t > 1e-4 else ((-ocy / sin_t) if sin_t < -1e-4 else 1e9)
+        t_rect = min(max(tx_hit, 10.0), max(ty_hit, 10.0))
+        d_root = t_rect + margin_frac * W
+        return ocx + cos_t * d_root, ocy + sin_t * d_root
+
+    # Continuous horseshoe angular arc on F5/F4b: theta in [-26 deg, +206 deg] (in screen coords where +Y is DOWN!)
+    th_start = 0.0 if shot == "F2" else math.radians(-26.0)
+    th_span = (2.0 * math.pi) if shot == "F2" else math.radians(232.0)
 
     layer_specs = [
-        # (name, n_clumps, blades_per_clump, hw_root_frac_W, hw_tip_frac_W, reach_mul, body_col, rim_col, alpha, flex)
-        ("far",  42, 3, 0.011, 0.0024, 0.84, g_far_body,  g_rim, 0.93, 0.72),
-        ("mid",  38, 4, 0.025, 0.0046, 0.98, g_mid_body,  g_rim, 0.96, 0.94),
-        ("near", 34, 4, 0.052, 0.0105, 1.12, g_near_body, g_rim, 0.99, 1.18),
+        # (name, n_clumps, n_sub, hw_r_f, hw_t_f, reach_m, body_col, rim_col, flex, sag_lo, sag_hi)
+        ("far_tips",  58, 4, 0.0052, 0.00055, 0.90, c_lit,  None,  0.76, 0.03, 0.10),
+        ("mid_tufts", 52, 4, 0.0102, 0.00085, 0.98, c_mid,  c_rim, 0.94, 0.03, 0.11),
+        ("near_stem", 48, 3, 0.0175, 0.00140, 1.06, c_deep, c_rim, 1.08, 0.03, 0.09),
     ]
 
-    for l_idx, (lname, n_clumps, n_blades, hw_r_f, hw_t_f, reach_m, c_body, c_rim, alp, flex) in enumerate(layer_specs):
+    for l_idx, (lname, n_clumps, n_sub, hw_r_f, hw_t_f, reach_m, c_body, c_rim, flex, sag_lo, sag_hi) in enumerate(layer_specs):
         for ci in range(n_clumps):
-            th_base = (2.0 * math.pi * (ci + rng.uniform(-0.28, 0.28))) / float(n_clumps)
-            if shot != "F2":
-                is_top_center = (math.sin(th_base) < -0.84) and (abs(math.cos(th_base)) < 0.36)
-                if is_top_center and l_idx == 2 and (ci % 2 == 0):
-                    continue
-
+            u_c = (ci + float(rng.uniform(0.12, 0.88))) / float(n_clumps)
+            th_base = th_start + th_span * u_c
             cos_t, sin_t = math.cos(th_base), math.sin(th_base)
-            dist_out = (0.94 * W if shot == "F2" else max(0.84 * W, 0.88 * H)) + rng.uniform(0.06, 0.16) * W
-            rx_root = ocx + cos_t * dist_out
-            ry_root = ocy + sin_t * dist_out
+
+            if shot == "F2":
+                d_r = 0.62 * W + rng.uniform(0.04, 0.10) * W
+                rx_root = ocx + cos_t * d_r
+                ry_root = ocy + sin_t * d_r
+            else:
+                rx_root, ry_root = border_root_pt(cos_t, sin_t, float(rng.uniform(0.038, 0.085)))
+                if ry_root < 0.02 * H:
+                    ry_root = float(rng.uniform(0.02, 0.10)) * H
 
             op_rx, op_ry = opening_rad(th_base)
-            tip_rad_mul = reach_m * float(rng.uniform(0.86, 1.14))
+            clump_burst = 0.90 + 0.18 * math.sin(th_base * 8.0 + 0.8 * l_idx)
+            tip_rad_mul = reach_m * clump_burst * float(rng.uniform(0.86, 1.14))
 
-            # Continuous non-looping traveling wind-gust wave sweeping across the meadow along West->East (+cos_t)!
-            # Uses incommensurate angular frequencies (3.4, 5.51, 2.09 rad/s) so the motion NEVER loops or jumps!
             x_wind = cos_t * 1.35 + sin_t * 0.35
             gust_1 = math.sin(3.40 * t_phys - 2.40 * x_wind + 0.17 * ci)
             gust_2 = math.sin(5.51 * t_phys - 3.85 * x_wind + 1.23 + 0.09 * ci)
             gust_3 = math.cos(2.09 * t_phys - 1.30 * x_wind - 0.65)
-            # Unified directional lean + traveling gust surge (positive leans downwind eastward!)
             gust_val = (0.30 + 0.52 * gust_1 + 0.28 * gust_2 + 0.20 * gust_3) * wind_amp * flex
 
-            # Organic clump sway direction so blades curve gracefully like wild grass
-            clump_curve_sgn = 1.0 if (ci % 2 == 0) else -1.0
-            for bi in range(n_blades):
-                fan_off = (bi - 0.5 * (n_blades - 1)) * float(rng.uniform(0.048, 0.078))
+            # Gentle natural outward/windward curve per tuft
+            clump_curve_sgn = 1.0 if ((ci % 3) != 0) else -1.0
+
+            # First paint one thick solid anchoring stem in near/mid layers to seal bottom & corners seamlessly!
+            if l_idx >= 1:
+                tx_st = ocx + cos_t * (op_rx * min(tip_rad_mul * 1.06, 1.18))
+                ty_st = ocy + sin_t * (op_ry * min(tip_rad_mul * 1.06, 1.18))
+                # Pull anchoring stalk tip slightly back from outermost feather tip so tapered bristle tips lead naturally!
+                vx_s, vy_s = (tx_st - rx_root) * 0.86, (ty_st - ry_root) * 0.86
+                sw_s = gust_val * 0.065
+                cs_s, sn_s = math.cos(sw_s), math.sin(sw_s)
+                x0_s, y0_s = rot_pt(rx_root, ry_root)
+                x1_s, y1_s = rot_pt(rx_root + vx_s * cs_s - vy_s * sn_s, ry_root + vx_s * sn_s + vy_s * cs_s)
+                L_s = math.hypot(x1_s - x0_s, y1_s - y0_s)
+                sag_s = (clump_curve_sgn * float(rng.uniform(sag_lo, sag_hi * 0.85)) + 0.035 * gust_val) * L_s
+                b_id_s = (ci * 5 + l_idx * 3) % len(flat_b)
+                v_tex_s = flat_v[b_id_s] if flat_v is not None else None
+                c_s = np.clip(c_body * float(rng.uniform(0.92, 1.04)), 0.040, 0.93).astype(np.float32)
+                _draw_tapered_blade(
+                    canvas, x0_s, y0_s, x1_s, y1_s, sag_s,
+                    hw_r_f * W * float(rng.uniform(1.18, 1.48)), hw_t_f * W * 1.05,
+                    None, c_s, col_rim=(c_rim if (ci % 2 == 0) else None), alpha=1.0,
+                    val_tex=v_tex_s, val_strength=(0.038 if is_night else 0.060),
+                    sample_bilinear_fn=sample_bilinear_fn, dry_tip=False,
+                )
+
+            # Now fan crisp tapered bristle-tuft blades out of the clump (exact static_04 / static_05 vitality!)
+            for bi in range(n_sub):
+                fan_off = (bi - 0.5 * (n_sub - 1)) * float(rng.uniform(0.022, 0.048))
                 th_b = th_base + fan_off
-                len_jit = float(rng.uniform(0.82, 1.18))
-                # Constant base tip coordinates BEFORE continuous wind-cantilever sway
-                tang_off = clump_curve_sgn * float(rng.uniform(0.035, 0.085)) * W
+                len_jit = float(rng.uniform(0.84, 1.18))
+                tang_off = clump_curve_sgn * float(rng.uniform(0.008, 0.026)) * W
                 tx_base = ocx + math.cos(th_b) * (op_rx * tip_rad_mul * len_jit) - math.sin(th_b) * tang_off
                 ty_base = ocy + math.sin(th_b) * (op_ry * tip_rad_mul * len_jit) + math.cos(th_b) * tang_off
 
-                # Apply continuous physics angular sway around off-screen root (EXACT constant blade length L_b!)
-                # Subtle blade-level phase lag (0.38 * bi) makes tufts ripple organically in wind!
                 b_gust = gust_val + 0.20 * math.sin(4.73 * t_phys - 2.40 * x_wind + 0.38 * bi + 0.21 * ci) * wind_amp * flex
-                sway_ang = b_gust * 0.086  # radians (~+-5.0 deg cantilever tip swing -> vivid continuous wind wave!)
-                vx_0, vy_0 = tx_base - rx_root, ty_base - ry_root
+                sway_ang = b_gust * 0.075
+                # Slight lateral root spread along border so neighboring bases pack solid (ZERO bottom sky triangles!)
+                r_off = (bi - 0.5 * (n_sub - 1)) * hw_r_f * W * 0.85
+                rx_b = rx_root - sin_t * r_off
+                ry_b = ry_root + cos_t * r_off
+                vx_0, vy_0 = tx_base - rx_b, ty_base - ry_b
                 cs_w, sn_w = math.cos(sway_ang), math.sin(sway_ang)
-                tx_p = rx_root + vx_0 * cs_w - vy_0 * sn_w
-                ty_p = ry_root + vx_0 * sn_w + vy_0 * cs_w
+                tx_p = rx_b + vx_0 * cs_w - vy_0 * sn_w
+                ty_p = ry_b + vx_0 * sn_w + vy_0 * cs_w
 
-                x0, y0 = rot_pt(rx_root, ry_root)
+                x0, y0 = rot_pt(rx_b, ry_b)
                 x1, y1 = rot_pt(tx_p, ty_p)
 
                 L_b = math.hypot(x1 - x0, y1 - y0)
-                # Natural curved grass blade arch flexing smoothly with continuous gust (CONSTANT base curvature!)
-                sag = (clump_curve_sgn * float(rng.uniform(0.075, 0.145)) + 0.048 * b_gust) * L_b
+                sag = (clump_curve_sgn * float(rng.uniform(sag_lo, sag_hi)) + 0.040 * b_gust) * L_b
 
-                # 100% CONSTANT width & pointed tip across entire shot (ZERO speed-induced grass growth!)
-                hw_r = hw_r_f * W * float(rng.uniform(0.82, 1.22))
-                hw_t = hw_t_f * W * float(rng.uniform(0.82, 1.25))
+                # Mix broad meadow stems + finer splintered outer tips inside each tuft!
+                w_var = float(rng.uniform(0.55, 1.18)) if bi > 0 else float(rng.uniform(0.88, 1.25))
+                hw_r = hw_r_f * W * w_var
+                hw_t = hw_t_f * W * float(rng.uniform(0.75, 1.15))
 
-                b_id = (ci * 7 + bi + l_idx * 3) % len(flat_b)
-                if l_idx == 2:
-                    b_tex = flat_b[b_id]
-                    v_tex = flat_v[b_id] if flat_v is not None else None
-                else:
-                    b_tex = sweep_b[b_id]
-                    v_tex = sweep_v[b_id] if sweep_v is not None else None
+                b_id = (ci * 7 + bi + l_idx * 3) % len(sweep_b)
+                v_tex = (flat_v[b_id % len(flat_v)] if l_idx == 2 else sweep_v[b_id]) if (flat_v is not None and sweep_v is not None) else None
 
-                # Subtle organic tonal jitter per blade (yellow-warmth only, zero cyan!)
-                c_j = np.clip(c_body * float(rng.uniform(0.92, 1.08)), 0.035, 0.94).astype(np.float32)
-                use_rim = c_rim if (bi == 0 or bi == n_blades - 1) else None
+                c_j = np.clip(c_body * float(rng.uniform(0.93, 1.07)), 0.040, 0.93).astype(np.float32)
+                use_rim = c_rim if (c_rim is not None and bi == 0 and (ci % 2 == 1)) else None
                 _draw_tapered_blade(
-                    canvas, x0, y0, x1, y1, sag, hw_r, hw_t, b_tex, c_j,
-                    col_rim=use_rim, alpha=alp, val_tex=v_tex, val_strength=0.045,
-                    sample_bilinear_fn=sample_bilinear_fn,
+                    canvas, x0, y0, x1, y1, sag, hw_r, hw_t, None, c_j,
+                    col_rim=use_rim, alpha=1.0, val_tex=v_tex, val_strength=(0.036 if is_night else 0.058),
+                    sample_bilinear_fn=sample_bilinear_fn, dry_tip=False,
                 )
 
 

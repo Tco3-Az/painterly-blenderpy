@@ -17,8 +17,8 @@ FLOWER_CORE  = hex_to_rgb("#E6D9A8")
 TREE_TRUNK   = hex_to_rgb("#5A4E44")
 PAPER_COLOR  = hex_to_rgb("#EFEBE1")
 MOON_BLUE      = hex_to_rgb("#24397A")
-INK_NIGHT_CORE = hex_to_rgb("#7498EE")  # Item 8/16.1: crisp matte ultramarine (clear in B&W, NO glowing bulb/cyan!)
-INK_NIGHT_RIM  = hex_to_rgb("#1E3892")  # Item 8: bold darker settled ultramarine ink rim outlining every drop
+INK_NIGHT_CORE = hex_to_rgb("#6894EE")  # Round S4c: matte cobalt watercolor ink (pops clearly over BOTH Sky 4 & Sky 5, zero neon/cyan!)
+INK_NIGHT_RIM  = hex_to_rgb("#21419A")  # Round S4c: soft pooled ultramarine watercolor capillary edge
 PLACEHOLDER_GREY = hex_to_rgb("#525763")
 
 # Canopy: same 3 grass tiers, darkened one step toward moonlit blue (never black/grey)
@@ -27,8 +27,6 @@ CANOPY_MID    = GRASS_MID * 0.74 + MOON_BLUE * 0.18
 CANOPY_DARK   = GRASS_DARK * 0.68 + MOON_BLUE * 0.25
 
 # Five skies (1-indexed keys 1..5)
-# Revision 01_004 & Rev02_001 Item 7:
-#   - Sky 2: Airy pale sunlit gold zenith transitioning smoothly toward brighter warmer amber-gold horizon (1 tier lighter!)
 SKIES = {
     1: {
         "name": "EarlySummerClearBlue",
@@ -36,7 +34,7 @@ SKIES = {
         "mid_sky":     hex_to_rgb("#9EBCD9"),
         "horizon":     hex_to_rgb("#DCE6EE"),
         "cloud_light": hex_to_rgb("#F4F1E8"),  # warm sunlit cream gouache
-        "cloud_dark":  hex_to_rgb("#A9B7D2"),  # sculptural cool periwinkle-slate cloud underside (matches static_01 volume!)
+        "cloud_dark":  hex_to_rgb("#A9B7D2"),  # sculptural cool periwinkle-slate cloud underside
         "sea_line":    hex_to_rgb("#E6EEF3"),
         "sun_dir":     np.array([-0.58, -0.58, 0.57], dtype=np.float32),
         "grass_tint":  np.array([1.00, 1.00, 1.00], dtype=np.float32),
@@ -44,23 +42,23 @@ SKIES = {
     },
     2: {
         "name": "AfternoonWarmGold",
-        "zenith":      hex_to_rgb("#E5DEAC"),  # Item 7: 1 tier lighter airy sunlit pale gold zenith (zero cool grey/flat sand!)
-        "mid_sky":     hex_to_rgb("#F4E39E"),  # luminous sunlit afternoon gold
-        "horizon":     hex_to_rgb("#FCCC6C"),  # noticeably warmer & brighter golden sunlit glow toward horizon
-        "cloud_light": hex_to_rgb("#FCF5DE"),
-        "cloud_dark":  hex_to_rgb("#A6AABF"),  # soft cool slate underside contrasting warm gold
-        "sea_line":    hex_to_rgb("#F9DC88"),
+        "zenith":      hex_to_rgb("#96BCDE"),  # airy Swedish afternoon upper sky
+        "mid_sky":     hex_to_rgb("#FAF2D6"),  # luminous warm cream-ivory sunlit bridge (ZERO grey midpoint!)
+        "horizon":     hex_to_rgb("#FDE18E"),  # clean glowing pale golden afternoon sunlight
+        "cloud_light": hex_to_rgb("#FFFBF0"),
+        "cloud_dark":  hex_to_rgb("#E4D2AE"),  # sunlit warm cream-ochre cloud underside
+        "sea_line":    hex_to_rgb("#FCE69A"),
         "sun_dir":     np.array([-0.78, -0.45, 0.34], dtype=np.float32),
-        "grass_tint":  np.array([1.10, 1.02, 0.72], dtype=np.float32),  # golden bright grass!
+        "grass_tint":  np.array([1.22, 1.06, 0.62], dtype=np.float32),
         "ambient_mix": 0.16,
     },
     3: {
         "name": "DuskTwilightPurple",
-        "zenith":      hex_to_rgb("#3B4677"),  # Item 10: cool grey-violet infused with moonlit blue (ZERO pink!)
-        "mid_sky":     hex_to_rgb("#56608C"),  # cool blue-grey lavender above 20 deg (B >> R > G -> strictly non-pink!)
-        "horizon":     hex_to_rgb("#DF9F69"),  # warm orange strictly restricted to low horizon (<20 deg)
-        "cloud_light": hex_to_rgb("#ECC596"),  # warm orange glow on clouds ONLY
-        "cloud_dark":  hex_to_rgb("#485784"),  # cool moonlit-blue slate underside (Item 12.3!)
+        "zenith":      hex_to_rgb("#3B4677"),  # cool grey-violet infused with moonlit blue (ZERO pink!)
+        "mid_sky":     hex_to_rgb("#56608C"),
+        "horizon":     hex_to_rgb("#DF9F69"),
+        "cloud_light": hex_to_rgb("#ECC596"),
+        "cloud_dark":  hex_to_rgb("#485784"),
         "sea_line":    hex_to_rgb("#E7B17F"),
         "sun_dir":     np.array([-0.96, -0.18, 0.14], dtype=np.float32),
         "grass_tint":  np.array([0.80, 0.74, 0.72], dtype=np.float32),
@@ -68,27 +66,27 @@ SKIES = {
     },
     4: {
         "name": "WhiteNightDeepBlue",
-        "zenith":      hex_to_rgb("#161E36"),  # Item 16.1: lower-saturation dark night indigo -> blue reserved for ink drops!
-        "mid_sky":     hex_to_rgb("#242E4B"),
-        "horizon":     hex_to_rgb("#3C4766"),
-        "cloud_light": hex_to_rgb("#354160"),  # Item 16.1: night clouds muted dark (luma ~63 << ink drop luma ~160!)
-        "cloud_dark":  hex_to_rgb("#1B233D"),
-        "sea_line":    hex_to_rgb("#465272"),
+        "zenith":      hex_to_rgb("#30559C"),  # Round S4c: luminous Nordic White Night cobalt-periwinkle (2 steps lighter than Sky 5!)
+        "mid_sky":     hex_to_rgb("#446CB4"),
+        "horizon":     hex_to_rgb("#6F92D2"),
+        "cloud_light": hex_to_rgb("#5479BF"),  # soft luminous White Night clouds
+        "cloud_dark":  hex_to_rgb("#34579D"),
+        "sea_line":    hex_to_rgb("#7A9CD8"),
         "sun_dir":     np.array([-0.60, -0.50, 0.40], dtype=np.float32),
-        "grass_tint":  np.array([0.36, 0.44, 0.62], dtype=np.float32),
-        "ambient_mix": 0.68,
+        "grass_tint":  np.array([0.42, 0.52, 0.74], dtype=np.float32),
+        "ambient_mix": 0.64,
     },
     5: {
         "name": "DeepestBlue",
-        "zenith":      hex_to_rgb("#0F162A"),  # Item 16.1: deep muted slate-navy night sky (luma ~23)
-        "mid_sky":     hex_to_rgb("#18213B"),
-        "horizon":     hex_to_rgb("#283250"),
-        "cloud_light": hex_to_rgb("#26314F"),  # Item 16.1: clouds almost melt into night sky (luma ~49 << ink drop luma ~160!)
-        "cloud_dark":  hex_to_rgb("#131B32"),
-        "sea_line":    hex_to_rgb("#303B5C"),
+        "zenith":      hex_to_rgb("#112558"),  # Round S4c: deep transparent midnight ultramarine (clearly deeper than Sky 4, NOT black!)
+        "mid_sky":     hex_to_rgb("#1B3472"),
+        "horizon":     hex_to_rgb("#325096"),
+        "cloud_light": hex_to_rgb("#243E7D"),  # quiet deep-blue clouds melting into midnight sky
+        "cloud_dark":  hex_to_rgb("#14295E"),
+        "sea_line":    hex_to_rgb("#3A589E"),
         "sun_dir":     np.array([-0.60, -0.50, 0.40], dtype=np.float32),
-        "grass_tint":  np.array([0.24, 0.31, 0.50], dtype=np.float32),
-        "ambient_mix": 0.80,
+        "grass_tint":  np.array([0.24, 0.34, 0.58], dtype=np.float32),
+        "ambient_mix": 0.82,
     },
 }
 
@@ -127,9 +125,11 @@ def grass_color_for_sky(base_rgb: np.ndarray, sky: dict, cloud_shadow: float = 0
         warm_olive[2] = min(warm_olive[2], warm_olive[0] * 0.85)
         night_indigo = sky["zenith"] * 0.56 + np.array([0.055, 0.058, 0.095], dtype=np.float32)
         if mix < 0.45:
-            # Afternoon warm gold (mix~0.16) keeps bright sunlit warm-gold grass!
+            # Round S4f: Sky 2 Afternoon Warm Gold genuinely bathes meadow grass in sunlit golden-olive harmony!
             if sky["grass_tint"][0] > 1.03:
-                c = c * (1.0 - 0.55 * mix) + warm_olive * (0.55 * mix)
+                w_gold = float(np.clip((sky["grass_tint"][0] - 1.03) / 0.19, 0.0, 1.0))
+                gold_lift = np.array([0.055, 0.032, -0.025], dtype=np.float32) * w_gold
+                c = c * (1.0 - 0.78 * w_gold) + (warm_olive + gold_lift) * (0.78 * w_gold)
             else:
                 c = c * (1.0 - mix * 0.7) + (warm_olive * 0.78) * (mix * 0.7)
         else:

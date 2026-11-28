@@ -288,54 +288,57 @@ def generate_ink_drop(S, rng):
     ca, sa = math.cos(ang), math.sin(ang)
     rx = xx * ca + yy * sa
     ry = -xx * sa + yy * ca
-    aspect = float(rng.uniform(0.76, 1.28))
+    aspect = float(rng.uniform(0.74, 1.32))
     rx *= aspect
 
     theta = np.arctan2(ry, rx)
-    rad = np.sqrt(rx * rx + ry * ry)
+    # Round S4f: Organic hand-dabbed gouache/watercolor blot matching static_05 (crisp painterly facets,
+    # ZERO soft Gaussian cotton-balls, ZERO perfect circles, ZERO square ice-cubes, ZERO heart/clover notches!)
+    p_exp = float(rng.uniform(2.15, 3.05))
+    rad = np.power(np.power(np.abs(rx), p_exp) + np.power(np.abs(ry), p_exp) + 1e-8, 1.0 / p_exp)
 
-    r_bound = np.full_like(theta, 0.57)
-    for k, amp in [(1, 0.075), (2, 0.085), (3, 0.065), (4, 0.042), (5, 0.022)]:
+    r_bound = np.full_like(theta, 0.56)
+    for k, amp in [(1, 0.068), (2, 0.044), (3, 0.024), (4, 0.036), (5, 0.026)]:
         ph = float(rng.uniform(0.0, 2.0 * math.pi))
-        r_bound += float(rng.uniform(0.4, 1.0)) * amp * np.cos(k * theta + ph)
+        r_bound += float(rng.uniform(0.38, 0.92)) * amp * np.cos(k * theta + ph)
 
-    # Multi-scale cold-press paper grain + watercolor ink granulation
+    # Directional hog-bristle streak along brush axis + multi-scale cold-press paper grain
     tooth_coarse = _paper_tooth_2d(S, S, rng)
     tooth_fine = _paper_tooth_2d(S, S, rng)
-    # Fine woven paper fiber texture
-    fib_x = _smooth_1d_noise(S, 34.0, rng)[None, :]
-    fib_y = _smooth_1d_noise(S, 34.0, rng)[:, None]
-    paper_grain = 0.42 * tooth_coarse + 0.36 * tooth_fine + 0.11 * fib_x + 0.11 * fib_y
+    bristle_v = _smooth_1d_noise(S, 14.0, rng)[:, None]
+    fib_x = _smooth_1d_noise(S, 28.0, rng)[None, :]
+    paper_grain = 0.36 * tooth_coarse + 0.32 * tooth_fine + 0.20 * bristle_v + 0.12 * fib_x
 
-    r_eff = rad + (paper_grain - 0.5) * 0.045
-    # Item 8: Crisp opaque gouache droplet boundary (ZERO fuzzy glowing halo!)
-    alpha = np.clip((r_bound - r_eff) / 0.024, 0.0, 1.0)
+    # Crisp chiseled flat-brush gouache edge with bristle dry-brush bite on trailing side (NEVER blurry!)
+    trail_dry = np.clip((rx - 0.15) / 0.45, 0.0, 1.0)
+    r_eff = rad + (paper_grain - 0.5) * (0.165 + 0.145 * trail_dry)
+    alpha = np.clip((r_bound - r_eff) / 0.022, 0.0, 1.0)
 
-    # Bold, crisp darker settled ultramarine capillary ink rim outlining the drop!
-    pool_bias = 0.80 + 0.25 * np.cos(theta - float(rng.uniform(0.0, 6.28)))
-    edge_ring = np.exp(-(((r_eff - (r_bound - 0.055)) / 0.062) ** 2)) * alpha * pool_bias
-    edge_ring = np.clip(edge_ring * 1.25, 0.0, 1.0)
-    # Internal watercolor density variation: textured marbled matte gouache (NO glowing bright lantern core!)
+    # Painterly gouache ultramarine outer fringe + crisp luminous periwinkle inner brush body (like static_05!)
+    pool_bias = 0.72 + 0.32 * np.cos(theta - float(rng.uniform(0.0, 6.28)))
+    edge_ring = np.exp(-(((r_eff - (r_bound - 0.062)) / 0.088) ** 2)) * alpha * pool_bias
+    edge_ring = np.clip(edge_ring * 0.72, 0.0, 0.78)
     r_norm = np.clip(r_eff / (r_bound + 1e-4), 0.0, 1.0)
     wash_swirl = _paper_tooth_2d(max(16, S // 2), max(16, S // 2), rng)
     wash_swirl = np.array(Image.fromarray((wash_swirl * 255).astype(np.uint8)).resize((S, S), Image.BILINEAR), dtype=np.float32) / 255.0
     pigment_var = (
-        0.18 * (1.0 - r_norm ** 1.4)       # subtle matte density variation (NEVER glowing bulb!)
-        + 0.62 * (wash_swirl - 0.5)        # organic ink pooling clouds inside drop
-        + 0.58 * (paper_grain - 0.5)       # unmistakable cold-press paper tooth at 200% zoom!
-        - 0.42 * edge_ring                 # bold dark concentrated ink rim
+        0.08 * (1.0 - r_norm ** 1.6)
+        + 0.48 * (wash_swirl - 0.5)
+        + 0.58 * (paper_grain - 0.5)
+        - 0.28 * edge_ring
     )
 
-    n_splat = int(rng.choice([0, 1, 1, 2]))
+    # Occasional tiny crisp dry-brush paint fleck right beside dab edge
+    n_splat = int(rng.choice([0, 0, 1]))
     for _ in range(n_splat):
         sa_ang = float(rng.uniform(0.0, 2.0 * math.pi))
-        s_dist = float(rng.uniform(0.66, 0.84))
+        s_dist = float(rng.uniform(0.64, 0.78))
         sx, sy = s_dist * math.cos(sa_ang), s_dist * math.sin(sa_ang)
-        sr = float(rng.uniform(0.05, 0.095))
-        sd = np.sqrt((xx - sx) ** 2 + (yy - sy) ** 2)
-        sa_m = np.clip((sr - sd + (paper_grain - 0.5) * 0.015) / 0.018, 0.0, 1.0)
+        sr = float(rng.uniform(0.045, 0.085))
+        sd = np.maximum(np.abs(xx - sx), np.abs(yy - sy))
+        sa_m = np.clip((sr - sd + (paper_grain - 0.5) * 0.025) / 0.016, 0.0, 1.0)
         alpha = np.maximum(alpha, sa_m)
-        edge_ring = np.maximum(edge_ring, sa_m * 0.72)
+        edge_ring = np.maximum(edge_ring, sa_m * 0.60)
 
     return (
         np.clip(alpha, 0.0, 1.0).astype(np.float32),
@@ -441,52 +444,45 @@ def generate_broad_dry_drag(H, W, rng):
 
 
 def generate_ink_streak(H, W, rng):
-    """Item 1.5 + Rev02_001 Item 8: ONE cohesive crisp-edged matte ink brushstroke!
-      - Head (u in [0.06, 0.44]): crisp opaque irregular ink drop with bold dark capillary ink rim (ZERO blurry halo!)
-      - Tail (u in [0.36, 0.92]): SAME ink drop dragged directly into crisp opaque dry-brush 飞白 flecks
-        (binary-crisp paper-tooth breakup: either solid opaque pigment ~0.95 or clean gap 0.0 — ZERO soft translucent
-        jellyfish/lantern ribbon hanging underneath!), width >= 68%, total span <= 1.85x diameter!
+    """Round S4c: Matte organic watercolor ink blot with short full-width cold-press paper-tooth tail!
+    Matches anti_02_hair_thin_tail.png RIGHT SIDE (zero Pac-Man ghost legs, zero cartoon outline ring!).
     Returns (alpha [H,W], edge_ring [H,W], pigment_var [H,W]).
     """
     u = np.linspace(0.0, 1.0, W, dtype=np.float32)[None, :]
     v = np.linspace(-1.0, 1.0, H, dtype=np.float32)[:, None]
     tooth_c = _paper_tooth_2d(H, W, rng)
     tooth_f = _paper_tooth_2d(H, W, rng)
-    paper = 0.50 * tooth_c + 0.50 * tooth_f
-    bristle = _smooth_1d_noise(H, 9.0, rng)[:, None]
+    paper = 0.52 * tooth_c + 0.48 * tooth_f
+    swirl = _paper_tooth_2d(max(12, H // 2), max(24, W // 2), rng)
+    swirl = np.array(Image.fromarray((swirl * 255).astype(np.uint8)).resize((W, H), Image.BILINEAR), dtype=np.float32) / 255.0
 
-    # Crisp organic irregular hand-painted ink droplet head centered near u = 0.27
-    du_h = (u - 0.27) / 0.22
-    dv_h = v / 0.70
+    du_h = (u - 0.30) / 0.24
+    dv_h = v / 0.68
     r_head = np.sqrt(du_h * du_h + dv_h * dv_h)
     ang_h = np.arctan2(dv_h, du_h)
     wob_h = (
-        0.12 * np.cos(2.0 * ang_h + float(rng.uniform(0, 6.28)))
-        + 0.08 * np.sin(3.0 * ang_h + float(rng.uniform(0, 6.28)))
-        + 0.05 * np.cos(5.0 * ang_h + float(rng.uniform(0, 6.28)))
+        0.055 * np.cos(2.0 * ang_h + float(rng.uniform(0, 6.28)))
+        + 0.026 * np.sin(3.0 * ang_h + float(rng.uniform(0, 6.28)))
+        + 0.024 * np.cos(4.0 * ang_h + float(rng.uniform(0, 6.28)))
     )
-    r_h_eff = r_head + (paper - 0.5) * 0.09 - wob_h
-    # Razor-crisp opaque ink drop edge (NO soft fuzzy lantern glow!)
-    head_a = np.clip((0.92 - r_h_eff) / 0.045, 0.0, 1.0)
-    # Bold dark ink rim along leading front & flanks (open smoothly toward rear dry-brush tail u > 0.36!)
-    front_arc = np.clip((0.40 - u) / 0.12, 0.0, 1.0)
-    head_edge = np.clip(np.exp(-(((r_h_eff - 0.82) / 0.11) ** 2)) * head_a * front_arc * 1.35, 0.0, 1.0)
+    r_h_eff = r_head + (paper - 0.5) * 0.12 - wob_h
+    head_a = np.clip((0.92 - r_h_eff) / 0.075, 0.0, 1.0)
+    front_arc = np.clip((0.56 - u) / 0.18, 0.0, 1.0)
+    head_edge = np.clip(np.exp(-(((r_h_eff - 0.78) / 0.20) ** 2)) * head_a * front_arc * 0.54, 0.0, 0.62)
 
-    # Crisp opaque dry-brush 飞白 continuation tail (u = 0.30 -> 0.90): sharp paper-tooth flecks, NO translucent curtain!
-    tail_t = np.clip((u - 0.30) / 0.60, 0.0, 1.0)
-    half_w_t = 0.68 * (1.0 - 0.24 * tail_t)  # keeps >= 76% width (broad dry-brush drag, NEVER jellyfish hair!)
-    v_tail = np.clip((half_w_t - np.abs(v) + (paper - 0.5) * 0.16) / 0.045, 0.0, 1.0)
-    in_tail = np.clip((u - 0.26) / 0.05, 0.0, 1.0) * np.clip((0.92 - u) / 0.05, 0.0, 1.0)
-    # Steep dry-brush 飞白 threshold (* 12.0!) -> crisp opaque pigment flecks breaking into clean paper gaps!
-    ink_rem = 0.96 - 1.04 * (tail_t ** 0.88)
-    tooth_cut = (0.14 + 0.82 * tail_t) * (0.62 * paper + 0.38 * bristle)
-    dry_flecks = np.clip((ink_rem - tooth_cut) * 12.0, 0.0, 1.0)
-    tail_a = v_tail * in_tail * dry_flecks * 0.96
+    tail_t = np.clip((u - 0.36) / 0.52, 0.0, 1.0)
+    half_w_t = 0.66 * (1.0 - 0.18 * tail_t) + 0.05 * np.sin(u * 14.0 + float(rng.uniform(0, 6.28)))
+    v_tail = np.clip((half_w_t - np.abs(v) + (paper - 0.5) * 0.18) / 0.09, 0.0, 1.0)
+    in_tail = np.clip((u - 0.30) / 0.08, 0.0, 1.0) * np.clip((0.90 - u) / 0.08, 0.0, 1.0)
+    ink_rem = 1.02 - 1.12 * (tail_t ** 1.18)
+    tooth_cut = (0.16 + 0.78 * tail_t) * (0.64 * tooth_f + 0.36 * tooth_c)
+    dry_grain = np.clip((ink_rem - tooth_cut) * 4.8, 0.0, 1.0)
+    tail_a = v_tail * in_tail * dry_grain * 0.88
 
     alpha = np.maximum(head_a, tail_a)
-    tail_rim = tail_a * np.clip((np.abs(v) / (half_w_t + 1e-4) - 0.70) / 0.22, 0.0, 1.0) * 0.78
+    tail_rim = tail_a * np.clip((np.abs(v) / (half_w_t + 1e-4) - 0.68) / 0.24, 0.0, 1.0) * 0.38
     edge_ring = np.maximum(head_edge, tail_rim)
-    pigment_var = 0.52 * (paper - 0.5) + 0.14 * (1.0 - np.clip(r_h_eff, 0.0, 1.0)) * head_a - 0.38 * edge_ring
+    pigment_var = 0.52 * (swirl - 0.5) + 0.50 * (paper - 0.5) - 0.20 * edge_ring
     return (
         np.clip(alpha, 0.0, 1.0).astype(np.float32),
         np.clip(edge_ring, 0.0, 1.0).astype(np.float32),
