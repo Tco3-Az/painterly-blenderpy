@@ -137,15 +137,9 @@ def get_shot_info_24(f24: int, cut_overrides=None) -> dict:
                 wipe_spec = {"target_f24": 66, "progress": 0.42 if step == 0 else 0.84, "dir_x": +1.0, "seed": 112}
 
     elif shot_id == "05-01c":
-        # 100% STILL clean panorama (Anchor 1 at f24=78)! ZERO braking blur!
+        # 100% STILL clean panorama (Anchor 1 at f24=78)! Pure hard cut per handoff Section 7 (ZERO pre-cut dissolve!)
         wind_state = "gale"
         abstraction = 0.0
-        # Candidate A (抽象度溶解 #1): genuine eastward wind-brush dissolve over last 6 frames (3 x 2f steps) before Beat 8!
-        if ov.get("cut3_f1c_f2", "A") == "A":
-            rem = fe - eff_cam_f24  # even: 6, 4, 2 for last 3 pairs
-            if rem <= 6:
-                abstraction = {6: 0.38, 4: 0.72, 2: 0.96}.get(rem, 0.0)
-                dissolve_east = True
 
     elif shot_id == "05-02":
         # Upward grass-framed sky rotating smoothly on 1s (max 4.23 deg/f <= 5 deg), carrying speed into Beat 12!
