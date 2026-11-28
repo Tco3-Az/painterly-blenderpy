@@ -208,40 +208,72 @@ def generate_hairy_ribbon(H, W, rng, mode="sweep"):
 
 
 def generate_cloud_brush(H, W, rng):
-    """Item 12: Smooth painterly cumulus gouache brush (ZERO square bar-chart ends, ZERO staircase!)
-    Organic softly tapered rounded lobes along u with subtle dry-brush feathered wisps on trailing edge.
+    """Round S2: Authentic Strassmann hog-bristle gouache cloud brush (matching static_01 / static_02!).
+    - ZERO scalloped pillow blobs (anti_04)!
+    - ZERO rigid vertical rectangular stair-step ends (Round S1)!
+    - Bold opaque painterly gouache core with organically angled, multi-length bristle-bundle dry-brush
+      feathers on the trailing edge AND softer staggered chiseled bristle entry on the leading edge.
     """
     u = np.linspace(0.0, 1.0, W, dtype=np.float32)[None, :]
     v = np.linspace(-1.0, 1.0, H, dtype=np.float32)[:, None]
-    tooth = _paper_tooth_2d(H, W, rng)
-    tooth_fine = _paper_tooth_2d(H, W, rng)
+    tooth_c = _paper_tooth_2d(H, W, rng)
+    tooth_f = _paper_tooth_2d(H, W, rng)
+    tooth = 0.58 * tooth_c + 0.42 * tooth_f
 
-    # Smooth organic cumulus dome envelope along u (rounded ends -> NEVER rectangular staircase bars!)
-    u_env = np.maximum(0.0, np.sin(math.pi * np.clip(u, 0.0, 1.0))) ** 0.58
-    # Multi-lobe painterly puff modulation along u (2-3 gentle overlapping cloud puffs)
-    puff = (
-        0.78
-        + 0.16 * np.sin(u * math.pi * float(rng.uniform(2.0, 3.2)) + float(rng.uniform(0.0, 3.14)))
-        + 0.08 * np.cos(u * math.pi * float(rng.uniform(4.2, 5.8)) + float(rng.uniform(0.0, 3.14)))
-    )
-    half_h = np.clip(0.84 * u_env * puff, 0.02, 0.96)
-    # Slightly flatter cloud underside (v > 0 in screen coords is bottom!), puffier top (v < 0)
-    v_eff = np.where(v > 0.0, v * 1.18, v * 0.92)
-    dist = np.abs(v_eff) / (half_h + 1e-4)
+    canvas = np.zeros((H, W), dtype=np.float32)
+    val_map = np.zeros((H, W), dtype=np.float32)
 
-    # Crisp-yet-smooth painted boundary with subtle cold-press paper-tooth dry-brush bite (NO stairsteps!)
-    dry_tail = np.clip((u - 0.68) / 0.32, 0.0, 1.0)
-    # Horizontal bristle streaks ONLY on trailing 32% for airy feathered dry-brush flyaways
-    bristle_1d = _smooth_1d_noise(H, 14.0, rng)[:, None]
-    edge_bite = (tooth - 0.5) * (0.14 + 0.24 * dry_tail) + (bristle_1d - 0.5) * (0.28 * dry_tail)
-    alpha = np.clip((1.0 - dist + edge_bite) / 0.14, 0.0, 1.0)
-    # Taper tips smoothly
-    end_fade = np.clip(u / 0.06, 0.0, 1.0) * np.clip((1.0 - u) / 0.08, 0.0, 1.0)
-    alpha = alpha * end_fade
+    # Organic gentle silhouette wave along top/bottom (subtle hand-swept taper so clouds never stack as rigid boxes)
+    n_clumps = int(rng.integers(7, 10))
+    clump_edges = np.linspace(-0.88, 0.88, n_clumps + 1)
+    clump_edges[1:-1] += rng.uniform(-0.055, 0.055, n_clumps - 1)
+    chisel_L = float(rng.uniform(-0.14, 0.14))
+    chisel_R = float(rng.uniform(-0.14, 0.14))
+    edge_wave = 0.065 * _smooth_1d_noise(W, 3.5, rng)[None, :]
 
-    # Subtle internal gouache brushstroke value ridge
-    val_map = (0.35 * (bristle_1d - 0.5) + 0.45 * (tooth_fine - 0.5) - 0.18 * v) * 1.4
-    return np.clip(alpha, 0.0, 1.0).astype(np.float32), np.clip(val_map, -1.0, 1.0).astype(np.float32)
+    for ci in range(n_clumps):
+        va, vb = float(clump_edges[ci]), float(clump_edges[ci + 1])
+        vc = 0.5 * (va + vb)
+        abs_vc = abs(vc)
+        # Outer clumps start later and end earlier -> naturally organic tapered silhouette (NO 90-deg box corners!)
+        lead_curve = 0.06 + 0.14 * (abs_vc ** 1.6) + chisel_L * vc + float(rng.uniform(-0.03, 0.05))
+        trail_curve = 0.94 - 0.18 * (abs_vc ** 1.4) + chisel_R * vc + float(rng.uniform(-0.08, 0.04))
+        clump_tone = float(rng.uniform(-0.85, 0.85))
+        n_sub = int(rng.integers(4, 7))
+        for si in range(n_sub):
+            frac = (si + 0.5) / n_sub
+            v_b = va + (vb - va) * frac + float(rng.uniform(-0.014, 0.014))
+            wiggle = float(rng.uniform(-0.024, 0.024)) * np.sin(math.pi * u * float(rng.uniform(1.0, 2.0)) + float(rng.uniform(0, 6.28)))
+            v_track = v_b + wiggle + edge_wave * (0.45 if abs_vc > 0.55 else 0.18)
+            bw = float(rng.uniform(0.048, 0.092)) * (1.0 - 0.28 * (u ** 1.6))
+            cross = np.clip((1.0 - np.abs(v - v_track) / (bw + 1e-5)) * 2.1, 0.0, 1.0)
+            cross = cross * cross * (3.0 - 2.0 * cross)
+
+            u_s = float(np.clip(lead_curve + rng.uniform(-0.03, 0.04), 0.015, 0.30))
+            u_e = float(np.clip(trail_curve + rng.uniform(-0.09, 0.05), 0.58, 0.992))
+            t_b = np.clip((u - u_s) / max(u_e - u_s, 0.25), 0.0, 1.2)
+
+            # Softly chiseled bristle lead-in + crisp dry-brush paper-tooth feibai lift-off on trailing 35%!
+            lead_dry = np.clip((0.18 - t_b) / 0.18, 0.0, 1.0)
+            trail_dry = np.clip((t_b - 0.52) / 0.48, 0.0, 1.0)
+            ink_rem = 1.16 - 1.04 * (trail_dry ** float(rng.uniform(1.35, 1.95))) - 0.35 * (lead_dry ** 1.4)
+            dry_thresh = (0.12 + 0.56 * tooth) * (0.10 + 0.96 * trail_dry + 0.38 * lead_dry)
+            deposit = np.clip((ink_rem - dry_thresh) * 5.2, 0.0, 1.0)
+            lead_in = np.clip((u - u_s) / 0.032, 0.0, 1.0)
+            trail_out = np.clip((u_e - u) / 0.032, 0.0, 1.0)
+
+            sb = cross * deposit * lead_in * trail_out
+            b_tone = 0.65 * clump_tone + 0.35 * float(rng.uniform(-0.9, 0.9))
+            val_map = np.where(sb > canvas, b_tone, val_map)
+            canvas = np.maximum(canvas, sb)
+
+    # Loaded opaque gouache center mass (organically curved envelope so zero flat box or holes in cloud body!)
+    u_env = np.maximum(0.0, np.sin(math.pi * np.clip((u - 0.05) / 0.78, 0.0, 1.0))) ** 0.55
+    core_v = np.clip((0.78 * u_env - np.abs(v) + (tooth - 0.5) * 0.10) / 0.12, 0.0, 1.0)
+    core_u = np.clip((u - 0.10) / 0.07, 0.0, 1.0) * np.clip((0.68 - u + (tooth - 0.5) * 0.14) / 0.14, 0.0, 1.0)
+    canvas = np.maximum(canvas, core_v * core_u * 0.96)
+    val_map = val_map * 0.65 + (tooth_f - 0.5) * 0.45 - 0.14 * v
+    return np.clip(canvas, 0.0, 1.0).astype(np.float32), np.clip(val_map, -1.0, 1.0).astype(np.float32)
 
 
 def generate_ink_drop(S, rng):

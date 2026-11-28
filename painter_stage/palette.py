@@ -32,12 +32,12 @@ CANOPY_DARK   = GRASS_DARK * 0.68 + MOON_BLUE * 0.25
 SKIES = {
     1: {
         "name": "EarlySummerClearBlue",
-        "zenith":      hex_to_rgb("#4C80C4"),  # richer zenith center for Item 16.2 upward-gaze sky depth
-        "mid_sky":     hex_to_rgb("#96BBE0"),
-        "horizon":     hex_to_rgb("#E3EBF0"),  # paler near horizon border
-        "cloud_light": hex_to_rgb("#F3F0E8"),
-        "cloud_dark":  hex_to_rgb("#94A6C8"),  # cooler moonlit-slate cloud underside (Item 12.3)
-        "sea_line":    hex_to_rgb("#E8EFF4"),
+        "zenith":      hex_to_rgb("#6592C8"),  # static_01 restrained airy Swedish summer blue
+        "mid_sky":     hex_to_rgb("#9EBCD9"),
+        "horizon":     hex_to_rgb("#DCE6EE"),
+        "cloud_light": hex_to_rgb("#F4F1E8"),  # warm sunlit cream gouache
+        "cloud_dark":  hex_to_rgb("#A9B7D2"),  # sculptural cool periwinkle-slate cloud underside (matches static_01 volume!)
+        "sea_line":    hex_to_rgb("#E6EEF3"),
         "sun_dir":     np.array([-0.58, -0.58, 0.57], dtype=np.float32),
         "grass_tint":  np.array([1.00, 1.00, 1.00], dtype=np.float32),
         "ambient_mix": 0.0,
