@@ -1058,145 +1058,226 @@ def _draw_hollow_sunlit_rim(canvas, cam_pos, cam_R, focal_mm, sensor_w_mm, sky, 
         )
 
 
-def _draw_opening_b_finite_clouds(sky_canvas, cam_pos, cam_R, focal_mm, sensor_w_mm, sky, brushes, W, H, shot_id):
-    """chorus1_revision_03.md Item 1 (Opening Scheme B):
-    True 3D FINITE-DISTANCE sculpted summer cumulus clouds at D = 150..260m (strictly inside 150-300m!)
-    spanning edge-to-edge across the corridor with organic size/shape variety so 20.85 m/s linear translation
-    across 05-01a & 05-01b glides clouds unmistakably right-to-left (entering right, exiting left) in the
-    EXACT SAME direction as the meadow grass in 05-01b!"""
+def _draw_opening_b_finite_clouds(sky_canvas, cam_pos, cam_R, focal_mm, sensor_w_mm, sky, brushes, W, H, shot_id, f24_idx=0):
+    """Round S5e (Director kinetic abstraction — static_03 sky & brush energy, readable yet speed-warped!):
+      - Aligned with swooping downward-tilt corridor (x=-46..-10, y=-12.8..-5.6, yaw 74..85 deg).
+      - Expressive, bold, velocity-sheared hand-painted cumulus (20-26 wide cloud_b strokes + 5-7 windswept
+        dry-brush trailing speed pulls streaming diagonally backward-left along opposite flight vector!).
+      - Grounded flush cool-periwinkle inner undersides (zero sky seam, zero Lego 90-deg blocks, zero rigid 0-deg bars).
+      - 05-01a: 4 sweeping varied clouds across 3 depths sweeping diagonally UP-LEFT as camera dives +54->+41 deg!
+      - 05-01b: 3 expressive sunlit clouds gliding smoothly above rising rolling hills as camera dives +7->-4.5 deg!
+    """
     cloud_b = brushes.get("cloud", brushes["flat"])
     cloud_v = brushes.get("cloud_val", brushes.get("flat_val"))
-    rng = np.random.default_rng(10102033)
+    broad_b = brushes.get("broad_drag", cloud_b)
+    broad_v = brushes.get("broad_drag_val", cloud_v)
+    rng = np.random.default_rng(10102097)
 
-    # Organic mix of bold sculpted summer cumulus banks + companion puffs spanning FULL corridor (-155..+120m)
-    cloud_centers = [
-        # --- HIGH DECK for 05-01a (pitch +53.5 deg, D = 150..260m) ---
-        # Near sculpted puffs (D ~ 150-165m -> moves ~-112px across 05-01a, crossing left/right edges!)
-        (-112.0,  66.0, 126.0, 40.0, 13.5, 6),  # exits left edge across 05-01a!
-        ( -56.0,  58.0, 132.0, 44.0, 15.0, 7),  # bold main sunlit cumulus moving center->left
-        (  -4.0,  76.0, 114.0, 26.0,  9.5, 4),  # lower-mid companion puff
-        (  32.0,  64.0, 144.0, 46.0, 15.5, 7),  # bold cumulus gliding in from upper-right!
-        (  78.0,  72.0, 124.0, 38.0, 12.5, 6),  # freshly entering right edge!
-        # Mid-depth banks (D ~ 190-215m -> moves ~-84px for rich 3D parallax!)
-        (-134.0, 108.0, 154.0, 48.0, 14.0, 6),
-        ( -74.0, 104.0, 174.0, 52.0, 16.0, 7),  # upper-left broad summer bank
-        ( -18.0, 116.0, 142.0, 34.0, 11.5, 5),  # mid-right crisp bank
-        (  46.0, 106.0, 178.0, 50.0, 15.5, 7),  # upper-right entering bank
-        ( -36.0, 122.0, 102.0, 30.0,  9.5, 5),  # lower sky wisp near bottom grass!
-        (  24.0, 120.0, 105.0, 32.0, 10.0, 5),  # lower-right sky wisp entering!
-        # High/far wispy summer veil (D ~ 245-260m -> moves ~-64px)
-        ( -96.0, 148.0, 212.0, 56.0, 13.0, 6),
-        (  12.0, 144.0, 224.0, 58.0, 13.5, 6),
-        (  94.0, 146.0, 204.0, 52.0, 12.5, 6),
-        # --- HORIZON DECK for 05-01b (pitch +3.5 deg, D = 170..260m) ---
-        (-102.0, 174.0,  42.0, 52.0, 14.5, 7),
-        ( -42.0, 188.0,  50.0, 60.0, 16.5, 7),
-        (  18.0, 176.0,  38.0, 48.0, 13.5, 6),
-        (  76.0, 194.0,  52.0, 58.0, 16.0, 7),
-        ( 128.0, 182.0,  44.0, 50.0, 14.0, 6),
-        ( -14.0, 240.0,  74.0, 62.0, 15.0, 6),
-        (  64.0, 244.0,  78.0, 56.0, 14.5, 6),
-    ]
+    yaw_ref = math.radians(76.5 if shot_id == "05-01a" else 80.5)
+    f_vec = np.array([math.cos(yaw_ref), math.sin(yaw_ref), 0.0], dtype=np.float64)
+    r_vec = np.array([math.sin(yaw_ref), -math.cos(yaw_ref), 0.0], dtype=np.float64)
+
+    # (center_xyz, span_m, thick_m, d_fwd, tilt_deg, peak_u, sub_u, n_strokes, shear_deg)
+    banks = []
+    if shot_id == "05-01a":
+        # Corridor midpoint at f=10 is (-40.5, -11.7), pitch dives +54 -> +41 deg (FOV spans ~18..77 deg!)
+        mid_a = np.array([-40.5, -11.7, 0.8], dtype=np.float64)
+        specs_a = [
+            # FAR HIGH DECK (d_fwd=115m -> slow stately drift in upper sky)
+            (115.0, -54.0, 60.5, 96.0, 15.0, -8.5, -0.20, +0.16, 26, -7.0),  # sweeping upper-left sunlit cumulus
+            (112.0,  58.0, 62.5, 68.0,  9.5, +6.0, +0.14, -0.20, 18, -5.0),  # airy windswept high right streak
+            # MID-ALTITUDE DECK (d_fwd=62m -> bold mid-speed upward-left sweep)
+            ( 62.0,  -4.0, 53.5, 58.0, 10.2, -6.5, +0.18, -0.18, 24, -9.0),  # expressive kinetic hero mid-cloud
+            # NEAR SWIFT LOWER DECK (d_fwd=28m -> thrilling close-up diagonal rush!)
+            ( 28.0, -22.0, 38.0, 29.0,  5.2, -9.5, -0.16, +0.20, 22, -12.0), # rushing near-left cloud sweeping up-left
+            ( 28.0,  26.0, 39.0, 34.0,  6.0, -7.5, -0.22, +0.14, 24, -11.0), # grand foreground cloud diving past center!
+            ( 29.0,  64.0, 37.5, 28.0,  5.0, -8.5, +0.16, -0.16, 22, -11.0), # whipping in from lower-right!
+        ]
+        for df, sr, el_d, sp, th, tdeg, pu, su, ns, shd in specs_a:
+            cz_p = mid_a + df * f_vec + sr * r_vec
+            cz_p[2] = mid_a[2] + df * math.tan(math.radians(el_d))
+            banks.append((cz_p, sp, th, df, tdeg, pu, su, ns, shd))
+    else:
+        # 05-01b: camera midpoint at f=44 is (-21.6, -7.9), pitch dives +7 -> -4.5 deg
+        mid_b = np.array([-21.6, -7.9, 1.0], dtype=np.float64)
+        specs_b = [
+            (180.0, -144.0, 14.2, 104.0, 15.0, -7.5, -0.14, +0.20, 26, -5.0), # windswept left cumulus gliding out
+            (172.0,  -12.0, 11.4, 122.0, 17.5, -3.5, -0.22, +0.16, 30, -6.0), # expressive tilted hero cumulus (static_03!)
+            (184.0,  124.0, 15.8, 104.0, 14.5, +6.5, +0.18, -0.16, 26, -4.5), # entering sunlit right cumulus
+        ]
+        for df, sr, el_d, sp, th, tdeg, pu, su, ns, shd in specs_b:
+            cz_p = mid_b + df * f_vec + sr * r_vec
+            cz_p[2] = mid_b[2] + df * math.tan(math.radians(el_d))
+            banks.append((cz_p, sp, th, df, tdeg, pu, su, ns, shd))
 
     strokes = []
-    for ci, (cx, cy, cz, sx, sz, nl) in enumerate(cloud_centers):
-        for li in range(nl):
-            u_l = (li / float(max(nl - 1, 1))) - 0.5
-            lx = cx + u_l * sx * 0.86 + float(rng.uniform(-2.6, 2.6))
-            ly = cy + float(rng.uniform(-3.8, 3.8))
-            arch = 1.0 - (2.0 * u_l) ** 2
-            lz = cz + arch * sz * 0.62 + float(rng.uniform(-1.6, 1.6))
-            hl = sx * float(rng.uniform(0.24, 0.36))
-            hw_m = sz * float(rng.uniform(0.36, 0.58)) * (0.72 + 0.42 * arch)
-            # Crisp cool sky-shadow underside (tier 0) + luminous sunlit cumulus crown (tier 1)
-            strokes.append((0, ly, lx - hl, ly, lz - hw_m * 0.46, lx + hl, ly, lz - hw_m * 0.46, hw_m * 0.86, (ci * 7 + li) % len(cloud_b), float(rng.uniform(-0.07, 0.07))))
-            strokes.append((1, ly, lx - hl * 1.05, ly, lz + hw_m * 0.14, lx + hl * 1.05, ly, lz + hw_m * 0.14, hw_m * 1.04, (ci * 7 + li + 3) % len(cloud_b), float(rng.uniform(-0.07, 0.07))))
+    for ci, (c_xyz, sp, th, df, tdeg, pu, su, n_st, sh_deg) in enumerate(banks):
+        t_rad = math.radians(tdeg)
+        u_dir = r_vec * math.cos(t_rad) + np.array([0.0, 0.0, math.sin(t_rad)], dtype=np.float64)
+        z_up = np.array([0.0, 0.0, 1.0], dtype=np.float64)
+        sh_rad = math.radians(sh_deg)
+        # Velocity-warped speed-pull tangent (sweeps slightly upward-left opposite the downward-right dive!)
+        wisp_dir = r_vec * math.cos(sh_rad) + np.array([0.0, 0.0, -math.sin(sh_rad)], dtype=np.float64)
 
-    strokes.sort(key=lambda s: (s[0], -s[1]))
-    p0_a = np.array([[s[2], s[3], s[4]] for s in strokes], dtype=np.float64)
-    p1_a = np.array([[s[5], s[6], s[7]] for s in strokes], dtype=np.float64)
+        def _env_top(u_val):
+            edge_t = max(0.0, 1.0 - (u_val / 0.50) ** 3)
+            dome1 = 0.78 * math.exp(-((u_val - pu) / 0.25) ** 2)
+            dome2 = 0.44 * math.exp(-((u_val - su) / 0.22) ** 2)
+            return th * edge_t * (0.24 + dome1 + dome2)
+
+        # 1) Grounded substantial cool-periwinkle inner underside (30% of strokes, flush & sculptural!)
+        n_shd = max(7, int(round(n_st * 0.30)))
+        for si in range(n_shd):
+            u_c = float(rng.uniform(-0.36, 0.34))
+            z_c = float(rng.uniform(-0.04, 0.16)) * th
+            hl = 0.5 * sp * float(rng.uniform(0.26, 0.42))
+            dt_l = float(rng.uniform(-0.10, 0.10))
+            ud = u_dir * math.cos(dt_l) + z_up * math.sin(dt_l)
+            pc = c_xyz + u_dir * (u_c * sp) + z_up * z_c
+            hw_m = th * float(rng.uniform(0.28, 0.42))
+            strokes.append((0, df, pc - ud * hl, pc + ud * hl, hw_m,
+                            (ci * 7 + si) % len(cloud_b), float(rng.uniform(-0.12, 0.12)), float(rng.uniform(-1.0, 1.0)), False))
+
+        # 2) Bold expressive sunlit cumulus body (fewer, wider, looser strokes -> hand-painted gouache abstraction!)
+        n_lit = n_st - n_shd
+        for li in range(n_lit):
+            u_c = float(rng.uniform(-0.42, 0.40))
+            z_max = max(0.16 * th, _env_top(u_c))
+            z_c = float(rng.uniform(0.01, 0.94) ** 1.18) * z_max
+            # Dynamic shear: upper cloud crowns lean slightly backward-left with flight velocity!
+            u_shear = u_c - 0.14 * (z_c / max(th, 1e-3))
+            len_f = float(rng.uniform(0.28, 0.50)) * (1.0 - 0.34 * (z_c / max(th, 1e-3)))
+            hl = 0.5 * sp * max(0.18, len_f)
+            dt_l = float(rng.uniform(-0.11, 0.11))
+            ud = u_dir * math.cos(dt_l) + z_up * math.sin(dt_l)
+            pc = c_xyz + u_dir * (u_shear * sp) + z_up * z_c
+            pa, pb = pc - ud * hl, pc + ud * hl
+            if (li % 3) == 0:
+                pa, pb = pb, pa
+            hw_m = th * float(rng.uniform(0.28, 0.46))
+            strokes.append((1, df, pa, pb, hw_m,
+                            (ci * 11 + li) % len(cloud_b), float(rng.uniform(-0.13, 0.13)), float(rng.uniform(-1.0, 1.0)), False))
+
+        # 3) Sweeping windswept dry-brush kinetic speed-pull wisps trailing backward-left off cloud edge (static_03 energy!)
+        n_wisp = 5 if shot_id == "05-01a" else 4
+        for wi in range(n_wisp):
+            u_w = float(rng.uniform(-0.56, -0.26))
+            z_w = float(rng.uniform(0.04, 0.65)) * th
+            hl_w = 0.5 * sp * float(rng.uniform(0.28, 0.52))
+            pc_w = c_xyz + u_dir * (u_w * sp) + z_up * z_w
+            hw_w = th * float(rng.uniform(0.10, 0.22))
+            strokes.append((1, df, pc_w - wisp_dir * hl_w, pc_w + wisp_dir * hl_w, hw_w,
+                            (ci * 5 + wi) % len(broad_b), float(rng.uniform(-0.14, 0.14)), float(rng.uniform(-0.6, 0.8)), True))
+
+    strokes.sort(key=lambda s: (-s[1], s[0]))
+    p0_a = np.array([s[2] for s in strokes], dtype=np.float64)
+    p1_a = np.array([s[3] for s in strokes], dtype=np.float64)
     x0, y0, z0, f_px = project_points(p0_a, cam_pos, cam_R, focal_mm, sensor_w_mm, W, H)
     x1, y1, z1, _ = project_points(p1_a, cam_pos, cam_R, focal_mm, sensor_w_mm, W, H)
 
     for k, s in enumerate(strokes):
-        if z0[k] < 25.0 or z1[k] < 25.0:
+        if z0[k] < 10.0 or z1[k] < 10.0:
             continue
         sx0, sy0, sx1, sy1 = float(x0[k]), float(y0[k]), float(x1[k]), float(y1[k])
-        if max(sx0, sx1) < -0.35 * W or min(sx0, sx1) > 1.35 * W or max(sy0, sy1) < -0.35 * H or min(sy0, sy1) > 1.35 * H:
+        if max(sx0, sx1) < -0.55 * W or min(sx0, sx1) > 1.55 * W or max(sy0, sy1) < -0.50 * H or min(sy0, sy1) > 1.50 * H:
             continue
         zm_k = 0.5 * (float(z0[k]) + float(z1[k]))
-        hw_px = float(np.clip(s[8] * f_px / max(zm_k, 30.0), 12.0, 0.095 * H))
+        is_wisp = bool(s[8])
+        hw_px = float(np.clip(s[4] * f_px / max(zm_k, 12.0), 7.0 if is_wisp else 16.0, 0.075 * H))
         tier = s[0]
-        b_idx = s[9]
+        if tier == 0:
+            sy0 += hw_px * 0.16
+            sy1 += hw_px * 0.16
+            sx0 += hw_px * 0.14
+            sx1 += hw_px * 0.14
+            hw_px *= 1.08
+        b_idx = s[5]
+        if is_wisp:
+            b_tex = broad_b[b_idx % len(broad_b)]
+            v_tex = broad_v[b_idx % len(broad_v)] if broad_v is not None else None
+        else:
+            b_tex = cloud_b[b_idx % len(cloud_b)]
+            v_tex = cloud_v[b_idx % len(cloud_v)] if cloud_v is not None else None
         base_c = sky["cloud_light"] if tier == 1 else sky["cloud_dark"]
-        col = np.clip(base_c * (1.0 + 0.025 * s[10]), 0.04, 0.96).astype(np.float32)
+        col = np.clip(base_c * (1.0 + 0.025 * s[7]), 0.04, 0.96).astype(np.float32)
         orig_l = max(math.hypot(sx1 - sx0, sy1 - sy0), 1.0)
-        sag = s[10] * orig_l * 0.42
+        sag = s[6] * orig_l * (0.18 if is_wisp else 0.14)
+        alp = (0.64 if is_wisp else 0.95) if tier == 1 else 0.92
         draw_curved_stroke(
             sky_canvas, sx0, sy0, sx1, sy1, sag, hw_px,
-            cloud_b[b_idx], col, None, (0.95 if tier == 1 else 0.87),
-            val_mod_tex=(cloud_v[b_idx] if cloud_v is not None else None), val_strength=0.026,
+            b_tex, col, None, alp,
+            val_mod_tex=v_tex, val_strength=0.030,
         )
 
 
 def _draw_opening_b_corridor_grass_and_flowers(canvas, cam_pos, cam_R, focal_mm, sensor_w_mm, sky, brushes,
-                                               W, H, eff_frame, shot_id, m_prof, params):
-    """chorus1_revision_03.md Item 1 (Opening Scheme B):
-    True 3D WORLD-SPACE foreground meadow grass & bright white wildflowers along the ENTIRE
-    05-01a/05-01b linear flight corridor (-62,-15.3) -> (-6.5,-4.8) at 20.85 m/s:
-      - 05-01a (+53.5 deg): Lush continuous silhouette line of sunlit/dark-olive tall grass TIPS
-        across the ENTIRE bottom 12-18% of the frame (roots below bottom edge, ZERO detached specks!),
-        racing right-to-left at full 20.85 m/s speed in lockstep with the finite-distance clouds!
-      - 05-01b (+3.5 deg): Rich dense 0.58..9.5m foreground & midground painterly grass clusters/swaths
-        + bright white wildflowers blazing right-to-left across the ENTIRE lower meadow!
+                                               W, H, eff_frame, shot_id, m_prof, params,
+                                               obj_id=None, depth=None, f24_idx=0):
+    """Round S5e (Director kinetic abstraction — slightly velocity-warped, expressive & readable, static_03 rush!):
+      - 05-01a: Tapered wild whipping grass blades & windswept lime dry-brush arcs surging upward as camera dives +54->+41 deg!
+      - 05-01b:
+          1) Soft world-locked undulating rolling hills rising smoothly as camera dives +7->-4.5 deg (zero dark seam!)
+          2) Luminous bright summer yellow-green sunlit swells (always cheerful & harmonious with 05-01c!)
+          3) TRUE 2D optical-flow-warped perspective-fanning dry-brush meadow currents (flat_b + broad_drag ONLY ->
+             ZERO sweep_b tadpoles!) + exhilarating static_03 multi-bristle sunlit lime & cream-white speed flashes!
+          4) Full-meadow 0%-trail loose painterly 5-petal wildflowers gliding smoothly 11-45 frames across FULL screen
+             (ZERO mid-screen pop-in, ZERO strobe, true near-big to far-small perspective readability!)
     """
-    rng = np.random.default_rng(10152035)
+    import timeline_24fps as t24
+    rng = np.random.default_rng(10152089)
     fwd_xy = np.array([math.cos(math.radians(78.0)), math.sin(math.radians(78.0))], dtype=np.float64)
     sweep_b = brushes["sweep"]
     sweep_v = brushes.get("sweep_val")
+    flat_b = brushes["flat"]
+    flat_v = brushes.get("flat_val")
+    cloud_b = brushes.get("cloud", flat_b)
+    cloud_v = brushes.get("cloud_val", flat_v)
+    broad_b = brushes.get("broad_drag", flat_b)
+    broad_v = brushes.get("broad_drag_val", flat_v)
+    flw_p = brushes["flower_petal"]
+    flw_c_b = brushes["flower_core"]
 
-    g_cols = [
-        pal.grass_color_for_sky(pal.GRASS_DARK * 0.72, sky).astype(np.float32),
-        pal.grass_color_for_sky(pal.GRASS_DARK * 0.90 + pal.GRASS_MID * 0.10, sky).astype(np.float32),
-        pal.grass_color_for_sky(pal.GRASS_MID * 0.96 + pal.GRASS_BRIGHT * 0.04, sky).astype(np.float32),
-        pal.grass_color_for_sky(pal.GRASS_BRIGHT * 1.03, sky).astype(np.float32),
-    ]
-    # Keep daytime grass warm sunlit olive-green (zero cyan AA against bright blue sky!)
-    for gc in g_cols:
-        gc[0] = min(0.92, max(gc[0] * 1.10, gc[1] * 0.93))
-        gc[2] = min(gc[2] * 0.42, gc[1] * 0.42)
+    # Luminous sunlit summer meadow palette strictly matching 05-01c & static_01/03 (NEVER dark muddy grey!)
+    c_shd = pal.grass_color_for_sky(pal.GRASS_DARK * 0.44 + pal.GRASS_MID * 0.56, sky).astype(np.float32)
+    c_dk  = pal.grass_color_for_sky(pal.GRASS_DARK * 0.20 + pal.GRASS_MID * 0.80, sky).astype(np.float32)
+    c_mid = pal.grass_color_for_sky(pal.GRASS_MID * 0.56 + pal.GRASS_BRIGHT * 0.44, sky).astype(np.float32)
+    c_lit = pal.grass_color_for_sky(pal.GRASS_MID * 0.06 + pal.GRASS_BRIGHT * 0.94, sky).astype(np.float32)
+    c_glint = np.clip(c_lit * 0.42 + pal.FLOWER_WHITE.astype(np.float32) * 0.58, 0.10, 0.94).astype(np.float32)
+    for gc in (c_shd, c_dk, c_mid, c_lit):
+        gc[0] = min(0.91, max(gc[0] * 1.07, gc[1] * 0.93))
+        gc[2] = min(gc[2] * 0.44, gc[1] * 0.44)
+    g_cols = [c_shd, c_dk, c_mid, c_lit]
 
     if shot_id == "05-01a":
-        # Dense continuous row of true 3D world-space tall meadow grass blades along s_u in [-0.10, 0.46]!
-        # At d_a=0.85..1.55m, camera sees ~1.8m width -> 960 clumps across 31m gives ~55 lush clumps (~165 tips)
-        # spanning the ENTIRE bottom edge (x=0..1280, y=0.80..1.00*H) on every single frame f=0..21!
-        n_clumps = 960
+        # Wild, tapered, velocity-warped gestural grass tips rushing left & surging up as camera dives +54 -> +41 deg!
+        n_clumps = 820
         blades_per_clump = 3
         p_mid_l, p_tip_l, hw_l, tier_l, bid_l, lean_l = [], [], [], [], [], []
         for ci in range(n_clumps):
-            s_u = -0.10 + 0.56 * ((ci + float(rng.uniform(-0.35, 0.35))) / float(n_clumps))
-            px_c = -62.0 + 55.5 * s_u
-            py_c = -15.3 + 10.5 * s_u
-            d_c = float(rng.uniform(0.88, 1.56))
-            clump_tier = 0 if (d_c < 1.08) else (1 if d_c < 1.32 else 2)
-            # Organic height undulation so the bottom grass silhouette forms lively clumps, not a flat wall!
-            clump_h_mul = 0.88 + 0.18 * math.sin(s_u * 48.0 + ci * 0.13)
+            s_u = -0.12 + 0.62 * ((ci + float(rng.uniform(-0.30, 0.30))) / float(n_clumps))
+            if math.sin(s_u * 38.0 + 0.6) < -0.58 and (ci % 3 != 0):
+                continue
+            px_c = -46.0 + 36.0 * s_u
+            py_c = -12.8 + 7.2 * s_u
+            d_c = float(rng.uniform(1.15, 2.25))
+            clump_tier = 0 if (d_c < 1.45) else (1 if d_c < 1.85 else 2)
+            hero_crest = 1.28 if ((ci % 5) == 0) else (0.84 if ((ci % 3) == 1) else 1.02)
+            clump_h_mul = hero_crest * (0.86 + 0.22 * math.sin(s_u * 26.0 + ci * 0.19))
+            gz_c = float(tm.terrain_height(px_c, py_c))
             for bi in range(blades_per_clump):
-                d_a = d_c + float(rng.uniform(-0.07, 0.07))
-                wx = px_c + fwd_xy[0] * d_a + float(rng.uniform(-0.12, 0.12))
-                wy = py_c + fwd_xy[1] * d_a + float(rng.uniform(-0.05, 0.05))
-                gz = float(tm.terrain_height(wx, wy))
-                # Precisely calibrated for +53.5 deg camera at gz+0.45m so tips land in y = 0.78..0.99 * H!
-                gh = (0.45 + d_a * float(rng.uniform(0.66, 0.84))) * clump_h_mul
-                be, bn, _, _ = tm.grass_wave_at(np.array([wx]), np.array([wy]), eff_frame, "gale")
-                lean_x = (0.20 + 0.22 * float(be[0]) + float(rng.uniform(-0.14, 0.14))) * gh
-                lean_y = (0.06 * float(bn[0]) + float(rng.uniform(-0.06, 0.06))) * gh
-                p_mid_l.append([wx + 0.45 * lean_x, wy + 0.45 * lean_y, gz + 0.62 * gh])
-                p_tip_l.append([wx + lean_x, wy + lean_y, gz + gh])
-                hw_l.append(float(rng.uniform(0.015, 0.030)) * (1.25 if clump_tier == 0 else 0.90))
+                d_a = d_c + float(rng.uniform(-0.08, 0.08))
+                wx = px_c + fwd_xy[0] * d_a + float(rng.uniform(-0.14, 0.14))
+                wy = py_c + fwd_xy[1] * d_a + float(rng.uniform(-0.06, 0.06))
+                # Tall expressive grass crests reaching nicely into bottom 12%..28% as pitch dives +54->+41 deg!
+                gh = (0.95 + d_a * float(rng.uniform(0.56, 0.78))) * clump_h_mul
+                lean_x = -(0.52 + float(rng.uniform(-0.14, 0.28))) * gh
+                lean_y = float(rng.uniform(-0.06, 0.06)) * gh
+                p_mid_l.append([wx + 0.44 * lean_x, wy + 0.44 * lean_y, gz_c + 0.60 * gh])
+                p_tip_l.append([wx + lean_x, wy + lean_y, gz_c + gh])
+                hw_l.append(float(rng.uniform(0.032, 0.068)) * (1.25 if clump_tier == 0 else 0.90))
                 tier_l.append(min(3, clump_tier + (1 if (bi == 2 and clump_tier > 0) else 0)))
                 bid_l.append(ci * 5 + bi)
-                lean_l.append(1.0 if ((ci + bi) % 2 == 0) else -1.0)
+                lean_l.append(-1.0 if ((ci + bi) % 5 != 0) else 1.0)
 
         pm_a = np.array(p_mid_l, dtype=np.float64)
         pt_a = np.array(p_tip_l, dtype=np.float64)
@@ -1204,124 +1285,275 @@ def _draw_opening_b_corridor_grass_and_flowers(canvas, cam_pos, cam_R, focal_mm,
         xt, yt, zt_v, _ = project_points(pt_a, cam_pos, cam_R, focal_mm, sensor_w_mm, W, H)
 
         for idx in np.argsort(-zt_v):
-            if zt_v[idx] < 0.30 or zm_v[idx] < 0.20:
+            if zt_v[idx] < 0.35 or zm_v[idx] < 0.25:
                 continue
             tx, ty = float(xt[idx]), float(yt[idx])
-            if tx < -0.08 * W or tx > 1.08 * W:
+            if tx < -0.18 * W or tx > 1.18 * W:
                 continue
-            # Clean lush grass silhouette band along bottom 12-22% of frame ("画面底边留一线草尖")!
-            if ty < 0.77 * H or ty > 1.03 * H:
+            if ty < 0.64 * H or ty > 1.06 * H:
                 continue
             mx, my = float(xm[idx]), float(ym[idx])
             vx, vy = mx - tx, my - ty
-            if vy < 8.0:
-                vx, vy = -16.0, 95.0
-            scale_bot = (H + 54.0 - ty) / max(vy, 12.0)
+            if vy < 12.0:
+                vx, vy = 42.0, 105.0
+            scale_bot = (H + 64.0 - ty) / max(vy, 14.0)
             bx = tx + vx * scale_bot
-            by = H + 54.0
-            hw_px = float(np.clip(hw_l[idx] * f_px / max(float(zt_v[idx]), 0.45), 3.8, 18.0))
+            by = H + 64.0
+            # Expressive velocity-warped left-sweeping whip!
+            whip_px = float(np.clip(0.085 * W / max(float(zt_v[idx]), 0.90), 36.0, 0.115 * W))
+            tx_s = tx - whip_px
+            hw_px = float(np.clip(hw_l[idx] * f_px / max(float(zt_v[idx]), 0.55), 8.0, 26.0))
             bi = bid_l[idx] % len(sweep_b)
             col = g_cols[tier_l[idx]]
-            L_b = math.hypot(tx - bx, ty - by)
-            sag = lean_l[idx] * 0.085 * L_b
-            # Crisp attached grass blade rising cleanly from bottom edge (ZERO detached flying specks!)
+            L_b = math.hypot(tx_s - bx, ty - by)
+            sag = lean_l[idx] * 0.135 * L_b
+            # Tapered sweep_b pointed grass tips (ZERO blunt square cutoffs!) + airy dry-brush broad streaks!
+            use_drag = ((idx % 4) == 0)
+            b_tex = broad_b[bi % len(broad_b)] if use_drag else sweep_b[bi]
+            v_tex = (broad_v[bi % len(broad_v)] if broad_v is not None else None) if use_drag else (sweep_v[bi] if sweep_v is not None else None)
             draw_curved_stroke(
-                canvas, bx, by, tx, ty, sag, hw_px,
-                sweep_b[bi], col, None, 0.97,
-                val_mod_tex=(sweep_v[bi] if sweep_v is not None else None), val_strength=0.055,
+                canvas, bx, by, tx_s, ty, sag, hw_px,
+                b_tex, col, None, 0.92 if use_drag else 0.98,
+                val_mod_tex=v_tex, val_strength=0.065,
             )
         return
 
     # =========================================================================
-    # 05-01b: Blazing low-altitude meadow skim (pitch +3.5 deg, 20.85 m/s)
-    # Vectorized 5,600 world-space grass tufts/swaths + 1,400 crisp white wildflowers
-    # spanning 0.58..9.5m ahead so ~220 lush strokes & ~55 bright wildflowers blaze
-    # right-to-left across the ENTIRE lower half of every frame (y=0.45..1.04*H)!
+    # 05-01b: SWOOPING VELOCITY-WARPED ABSTRACT GOUACHE MEADOW SEA (static_03 ENERGY + FULL-DEPTH READABILITY!)
     # =========================================================================
-    n_grass = 5600
-    s_u_g = rng.uniform(-0.06, 1.10, size=n_grass)
-    d_a_g = np.exp(rng.uniform(math.log(0.58), math.log(9.50), size=n_grass))
-    wx_g = -62.0 + 55.5 * s_u_g + fwd_xy[0] * d_a_g + rng.uniform(-0.32, 0.32, size=n_grass)
-    wy_g = -15.3 + 10.5 * s_u_g + fwd_xy[1] * d_a_g + rng.uniform(-0.20, 0.20, size=n_grass)
-    gz_g = tm.terrain_height(wx_g, wy_g) + rng.uniform(0.03, 0.34, size=n_grass)
-    gp_a = np.stack([wx_g, wy_g, gz_g], axis=1)
-    gx, gy, gz_cam, f_px = project_points(gp_a, cam_pos, cam_R, focal_mm, sensor_w_mm, W, H)
+    f_px = (focal_mm / sensor_w_mm) * float(W)
+    s_cam = float(cam_pos[0]) * 0.980 + float(cam_pos[1]) * 0.196
+    # Previous frame camera for exact per-stroke 3D -> 2D perspective optical-flow warping!
+    prev_pose = t24.get_camera_pose_24(max(22, int(f24_idx) - 1))
+    prev_pos = prev_pose["pos"]
+    prev_R = prev_pose["R"]
+    # Dive progress (0.0 at f24=22 -> 1.0 at f24=65): speed energy & expressive abstraction swell as camera dives closer!
+    u_dive = float(np.clip((int(f24_idx) - 22) / 43.0, 0.0, 1.0))
 
-    g_hw_m = rng.uniform(0.020, 0.048, size=n_grass)
-    r_tg = rng.random(size=n_grass)
-    # Lush sunlit summer meadow balance: bright & fresh mid-greens dominate, rich olive shadows anchor depth!
-    g_tier = np.where(r_tg < 0.14, 0, np.where(r_tg < 0.42, 1, np.where(r_tg < 0.78, 2, 3)))
+    # 1) SOFT 3D-WORLD-LOCKED UNDULATING DOUBLE-HILL PASTORAL HORIZON (ZERO dark seam, ZERO ruler line!)
+    if obj_id is not None:
+        is_g1 = (obj_id == 1)
+        has_g1 = np.any(is_g1, axis=0)
+        y_mesh = np.where(has_g1, np.argmax(is_g1, axis=0), int(0.45 * H)).astype(np.float32)
+        xs_c = np.arange(W, dtype=np.float32)
+        s_far = s_cam + (xs_c - 0.5 * W) * (210.0 / f_px)
+        s_mid = s_cam + (xs_c - 0.5 * W) * ( 78.0 / f_px)
+        y_far_hill = y_mesh - (
+            16.0
+            + 15.0 * np.sin(s_far * 0.021 + 0.5)
+            +  9.5 * np.cos(s_far * 0.044 - 1.0)
+            +  4.0 * np.sin(s_far * 0.082 + 1.8)
+        )
+        y_mid_hill = y_mesh - (
+            7.0
+            + 9.0 * np.sin(s_mid * 0.038 - 0.8)
+            + 5.0 * np.cos(s_mid * 0.075 + 0.6)
+        )
+        yy_grid = np.arange(H, dtype=np.float32)[:, None]
 
-    n_flw = 1400
-    s_u_f = rng.uniform(-0.05, 1.08, size=n_flw)
-    d_a_f = np.exp(rng.uniform(math.log(0.70), math.log(6.20), size=n_flw))
-    wx_f = -62.0 + 55.5 * s_u_f + fwd_xy[0] * d_a_f + rng.uniform(-0.36, 0.36, size=n_flw)
-    wy_f = -15.3 + 10.5 * s_u_f + fwd_xy[1] * d_a_f + rng.uniform(-0.22, 0.22, size=n_flw)
-    gz_f = tm.terrain_height(wx_f, wy_f) + rng.uniform(0.05, 0.28, size=n_flw)
+        # 1a) Airy misty distant hill (aerial perspective matching 05-01c!)
+        c_far_hill = pal.apply_aerial_perspective(
+            c_mid * 0.74 + c_dk * 0.26, 300.0, sky, near_start=50.0, far_scale=950.0, max_fade=0.88
+        ).astype(np.float32)
+        a_far = np.clip((yy_grid - y_far_hill[None, :]) / 2.6, 0.0, 1.0) * np.clip((y_mesh[None, :] + 14.0 - yy_grid) / 8.0, 0.0, 1.0)
+        if np.any(a_far > 0.01):
+            canvas[:] = canvas * (1.0 - a_far[..., None]) + c_far_hill[None, None, :] * a_far[..., None]
+
+        # 1b) Luminous sunlit warm-olive rolling main crest smoothly covering raw Blender horizon seam (+28px downward!)
+        c_ridge = pal.apply_aerial_perspective(
+            c_mid * 0.72 + c_lit * 0.28, 75.0, sky, near_start=50.0, far_scale=950.0, max_fade=0.72
+        ).astype(np.float32)
+        a_mid = np.clip((yy_grid - y_mid_hill[None, :]) / 2.6, 0.0, 1.0) * np.clip((y_mesh[None, :] + 30.0 - yy_grid) / 22.0, 0.0, 1.0)
+        if np.any(a_mid > 0.01):
+            canvas[:] = canvas * (1.0 - a_mid[..., None]) + c_ridge[None, None, :] * a_mid[..., None]
+
+        # Expressive hand-painted curved ridge strokes along the rolling hill
+        s_step = 15.0
+        s0_h = math.floor((s_cam - 110.0) / s_step) * s_step
+        for ki in range(18):
+            sw = s0_h + ki * s_step
+            xc_h = 0.5 * W + (sw - s_cam) * (f_px / 78.0)
+            if xc_h < -0.22 * W or xc_h > 1.22 * W:
+                continue
+            span_h = 0.18 * W
+            ix_l = int(np.clip(round(xc_h - 0.5 * span_h), 0, W - 1))
+            ix_r = int(np.clip(round(xc_h + 0.5 * span_h), 0, W - 1))
+            yl_h = float(y_mid_hill[ix_l]) + 6.0
+            yr_h = float(y_mid_hill[ix_r]) + 6.0
+            h_hash_i = int(round(sw / s_step)) & 0xFF
+            col_h = np.clip(c_ridge * (0.95 + 0.10 * ((h_hash_i * 37) % 11) / 10.0), 0.08, 0.93).astype(np.float32)
+            draw_curved_stroke(
+                canvas, xc_h - 0.5 * span_h, yl_h, xc_h + 0.5 * span_h, yr_h,
+                -3.5, 11.0, cloud_b[h_hash_i % len(cloud_b)], col_h, None, 0.76,
+                val_mod_tex=(cloud_v[h_hash_i % len(cloud_v)] if cloud_v is not None else None), val_strength=0.045,
+            )
+
+    # 2) VIBRANT SUNLIT 3D MEADOW COLOR FIELD (luminous warm olive + breezy dappled cloud shadows — ALWAYS bright into 05-01c!)
+    if obj_id is not None and depth is not None:
+        g_mask = (obj_id == 1) & (depth > 0.35) & (depth < 42.0)
+        if np.any(g_mask):
+            ys_g, xs_g = np.where(g_mask)
+            d_g = depth[ys_g, xs_g].astype(np.float64)
+            nx_c = (xs_g.astype(np.float64) + 0.5 - 0.5 * W) / f_px
+            ny_c = (0.5 * H - (ys_g.astype(np.float64) + 0.5)) / f_px
+            wx_p = cam_pos[0] + d_g * (nx_c * cam_R[0, 0] + ny_c * cam_R[0, 1] - cam_R[0, 2])
+            wy_p = cam_pos[1] + d_g * (nx_c * cam_R[1, 0] + ny_c * cam_R[1, 1] - cam_R[1, 2])
+
+            s_along = wx_p * 0.980 + wy_p * 0.196
+            s_cross = -wx_p * 0.196 + wy_p * 0.980
+            # Diagonal sunlit/cloud-shadow meadow dapples (lively contrast, NEVER plunging whole meadow dark muddy olive!)
+            w_shd = (
+                0.62
+                + 0.28 * np.sin(s_along * 0.165 + s_cross * 0.135 + 0.4)
+                + 0.14 * np.cos(s_along * 0.105 - s_cross * 0.195 - 0.5)
+            )
+            dep_w = np.clip((34.0 - d_g) / 18.0, 0.0, 1.0).astype(np.float32)
+            dep_w = dep_w * dep_w * (3.0 - 2.0 * dep_w)
+
+            t_s = np.clip((w_shd - 0.18) / 0.78, 0.0, 1.0).astype(np.float32)
+            t1 = np.clip(t_s / 0.42, 0.0, 1.0)[:, None]
+            t2 = np.clip((t_s - 0.42) / 0.58, 0.0, 1.0)[:, None]
+            wash_c = np.where(
+                (t_s < 0.42)[:, None],
+                c_shd[None, :] * (1.0 - t1) + c_mid[None, :] * t1,
+                c_mid[None, :] * (1.0 - t2) + c_lit[None, :] * t2,
+            )
+            cur_g = canvas[ys_g, xs_g]
+            blend_k = (0.88 * dep_w)[:, None]
+            canvas[ys_g, xs_g] = cur_g * (1.0 - blend_k) + wash_c * blend_k
+
+    # 3) VELOCITY-WARPED PERSPECTIVE-FANNING ABSTRACT GOUACHE CURRENTS (static_03 KINETIC RUSH, ZERO sweep_b TADPOLES!)
+    # Every 3D world brushstroke projects through BOTH current & prev camera so its orientation & slight kinetic curve
+    # follow the TRUE swooping optical flow field (fanning diagonally as the camera dives +7 -> -4.5 deg)!
+    n_sweeps = 2400
+    s_u_b = rng.uniform(-0.18, 1.24, size=n_sweeps)
+    d_a_b = np.exp(rng.uniform(math.log(1.60), math.log(24.0), size=n_sweeps))
+    wx_b = -46.0 + 36.0 * s_u_b + fwd_xy[0] * d_a_b + rng.uniform(-0.90, 0.90, size=n_sweeps)
+    wy_b = -12.8 + 7.2 * s_u_b + fwd_xy[1] * d_a_b + rng.uniform(-0.45, 0.45, size=n_sweeps)
+    gz_b = tm.terrain_height(wx_b, wy_b) + rng.uniform(0.04, 0.25, size=n_sweeps)
+    bp_a = np.stack([wx_b, wy_b, gz_b], axis=1)
+    bx_s, by_s, bz_cam, _ = project_points(bp_a, cam_pos, cam_R, focal_mm, sensor_w_mm, W, H)
+    px_s, py_s, pz_cam, _ = project_points(bp_a, prev_pos, prev_R, focal_mm, sensor_w_mm, W, H)
+
+    b_vis = np.where(
+        (bz_cam >= 1.30) & (bz_cam <= 26.0) & (pz_cam >= 0.80)
+        & (bx_s >= -0.35 * W) & (bx_s <= 1.35 * W)
+        & (by_s >= 0.34 * H) & (by_s <= 1.08 * H)
+    )[0]
+    snap_g = canvas.copy()
+    for idx in b_vis[np.argsort(-bz_cam[b_vis])]:
+        z_v = float(bz_cam[idx])
+        xv, yv = float(bx_s[idx]), float(by_s[idx])
+        ix_c = int(np.clip(round(xv), 0, W - 1))
+        iy_c = int(np.clip(round(yv), 0, H - 1))
+        if obj_id is not None and obj_id[iy_c, ix_c] != 1:
+            continue
+        # Smooth distance & horizon fades so ZERO strokes ever pop in/out mid-screen!
+        z_fade = float(np.clip((z_v - 1.30) / 0.85, 0.0, 1.0) * np.clip((26.0 - z_v) / 6.0, 0.0, 1.0))
+        if z_fade < 0.04:
+            continue
+
+        # TRUE 2D optical flow vector (vx_f, vy_f) at this exact 3D meadow coordinate!
+        vx_f = xv - float(px_s[idx])
+        vy_f = yv - float(py_s[idx])
+        v_mag = math.hypot(vx_f, vy_f)
+        if v_mag < 1.5:
+            ux_v, uy_v = -1.0, 0.08
+            v_mag = 12.0
+        else:
+            ux_v, uy_v = vx_f / v_mag, vy_f / v_mag
+        # Expressive kinetic deformation: slightly exaggerate downward-fanning perspective warp near foreground!
+        near_k = float(np.clip((8.0 - z_v) / 6.2, 0.0, 1.0))
+        warp_ang = (0.12 * near_k * (0.5 + 0.5 * u_dive)) * ((xv / float(W) - 0.5) * 1.4) + (((idx % 7) - 3) * 0.025)
+        cw_a, sw_a = math.cos(warp_ang), math.sin(warp_ang)
+        ux_d = ux_v * cw_a - uy_v * sw_a
+        uy_d = ux_v * sw_a + uy_v * cw_a
+
+        # Stroke length scales naturally with TRUE optical flow + expressive abstraction (20%..56% W -> silky 24fps rush!)
+        base_span = (0.16 + 0.14 * near_k + 0.09 * u_dive) * W + v_mag * (1.85 + 0.80 * near_k)
+        span_px = float(np.clip(base_span * (0.78 + 0.44 * (((idx * 17) % 11) / 10.0)), 0.14 * W, 0.56 * W))
+        hw_px = float(np.clip((0.008 + 0.024 * near_k) * H * (0.70 + 0.55 * (((idx * 13) % 9) / 8.0)), 4.5, 0.042 * H))
+
+        u_tone = ((idx * 29) % 19) / 18.0
+        local_c = snap_g[iy_c, ix_c]
+        bi = int(idx)
+        # STRICTLY flat_b + broad_drag (symmetric dry-brush gouache bristles -> ZERO sweep_b tadpoles/fish!)
+        if u_tone > 0.88 and near_k > 0.22:
+            # Iconic static_03 airy sunlit cream-white dry-brush speed gleam flashing through foreground grass!
+            col_b = c_glint
+            b_tex = broad_b[bi % len(broad_b)]
+            v_tex = broad_v[bi % len(broad_v)] if broad_v is not None else None
+            hw_px *= 0.46
+            span_px *= 1.18
+            alp = float((0.36 + 0.32 * near_k) * z_fade)
+        elif u_tone > 0.56:
+            # Vibrant sunlit golden-chartreuse sweeping gouache crest!
+            col_b = np.clip(local_c * 0.44 + c_lit * 0.56, 0.08, 0.94).astype(np.float32)
+            b_tex = broad_b[bi % len(broad_b)] if (bi % 2 == 0) else flat_b[bi % len(flat_b)]
+            v_tex = (broad_v[bi % len(broad_v)] if broad_v is not None else None) if (bi % 2 == 0) else (flat_v[bi % len(flat_v)] if flat_v is not None else None)
+            alp = float((0.40 + 0.34 * near_k) * z_fade)
+        elif u_tone < 0.28:
+            # Expressive olive-green wind-trough ribbon (bold gouache depth, never harsh dark bricks!)
+            col_b = np.clip(local_c * 0.52 + c_shd * 0.48, 0.07, 0.90).astype(np.float32)
+            b_tex = flat_b[bi % len(flat_b)] if (bi % 3 != 0) else broad_b[bi % len(broad_b)]
+            v_tex = (flat_v[bi % len(flat_v)] if flat_v is not None else None) if (bi % 3 != 0) else (broad_v[bi % len(broad_v)] if broad_v is not None else None)
+            alp = float((0.36 + 0.28 * near_k) * z_fade)
+        else:
+            # Broad abstracted wet-on-wet mid-meadow gouache plane merging colors along flight current!
+            col_b = np.clip(local_c * (0.88 + 0.24 * u_tone), 0.08, 0.93).astype(np.float32)
+            b_tex = flat_b[bi % len(flat_b)] if (bi % 2 == 0) else broad_b[bi % len(broad_b)]
+            v_tex = (flat_v[bi % len(flat_v)] if flat_v is not None else None) if (bi % 2 == 0) else (broad_v[bi % len(broad_v)] if broad_v is not None else None)
+            alp = float((0.36 + 0.24 * near_k) * z_fade)
+
+        # Expressive curved hand-brushed kinetic arc (subtle bow following the swoop!)
+        sag = (0.048 * span_px * (1.0 if ((idx % 3) != 0) else -0.65)) * (0.55 + 0.65 * near_k)
+        draw_curved_stroke(
+            canvas,
+            xv - 0.46 * span_px * ux_d, yv - 0.46 * span_px * uy_d,
+            xv + 0.54 * span_px * ux_d, yv + 0.54 * span_px * uy_d,
+            sag, hw_px, b_tex, col_b, None, alp,
+            val_mod_tex=v_tex, val_strength=0.085,
+        )
+
+    # 4) FULL-MEADOW ZERO-STROBE 0%-TRAIL LOOSE PAINTERLY WILDFLOWERS (花不画拖尾!)
+    # Airy, uncluttered clusters across full width & depth (d=2.6..11.5m -> ZERO tiny distant salt-dots, 12-35f smooth glide!)
+    n_flw = 270
+    n_patch = 78
+    p_su = np.linspace(-0.14, 1.24, n_patch) + rng.uniform(-0.008, 0.008, size=n_patch)
+    p_da = np.exp(rng.uniform(math.log(2.60), math.log(11.2), size=n_patch))
+    p_idx = np.arange(n_flw) % n_patch
+    s_u_f = p_su[p_idx] + rng.normal(0.0, 0.013, size=n_flw)
+    d_a_f = np.clip(p_da[p_idx] + rng.normal(0.0, 0.45, size=n_flw), 2.40, 12.2)
+    wx_f = -46.0 + 36.0 * s_u_f + fwd_xy[0] * d_a_f + rng.uniform(-0.26, 0.26, size=n_flw)
+    wy_f = -12.8 + 7.2 * s_u_f + fwd_xy[1] * d_a_f + rng.uniform(-0.16, 0.16, size=n_flw)
+    gz_f = tm.terrain_height(wx_f, wy_f) + rng.uniform(0.09, 0.24, size=n_flw)
     fp_a = np.stack([wx_f, wy_f, gz_f], axis=1)
     fx, fy, fz_cam, _ = project_points(fp_a, cam_pos, cam_R, focal_mm, sensor_w_mm, W, H)
-    f_sz = rng.uniform(0.024, 0.048, size=n_flw)
+    f_sz = rng.uniform(0.056, 0.094, size=n_flw)
+    f_rot = rng.uniform(0.0, 2.0 * math.pi, size=n_flw)
 
-    # Filter strictly to visible frustum first (fast!) then depth-sort back-to-front
-    g_vis = np.where(
-        (gz_cam >= 0.48) & (gz_cam <= 10.5)
-        & (gx >= -0.18 * W) & (gx <= 1.18 * W)
-        & (gy >= 0.44 * H) & (gy <= 1.06 * H)
-    )[0]
     f_vis = np.where(
-        (fz_cam >= 0.55) & (fz_cam <= 7.2)
-        & (fx >= -0.10 * W) & (fx <= 1.10 * W)
-        & (fy >= 0.45 * H) & (fy <= 1.03 * H)
+        (fz_cam >= 1.90) & (fz_cam <= 13.5)
+        & (fx >= -0.04 * W) & (fx <= 1.04 * W)
+        & (fy >= 0.42 * H) & (fy <= 0.96 * H)
     )[0]
-
-    items = [(float(gz_cam[i]), 0, int(i), float(gx[i]), float(gy[i])) for i in g_vis]
-    items.extend((float(fz_cam[i]), 1, int(i), float(fx[i]), float(fy[i])) for i in f_vis)
-    items.sort(key=lambda it: -it[0])
 
     flw_w = pal.FLOWER_WHITE.astype(np.float32)
     flw_c = pal.FLOWER_CORE.astype(np.float32)
-
-    for z_v, kind, idx, x_v, y_v in items:
-        if kind == 0:
-            # Bold sweeping painterly horizontal gouache grass swaths scaled by 1/z_v!
-            sm_len = float(np.clip(0.24 * (20.85 / 24.0) * f_px / max(z_v, 0.55), 34.0, 175.0))
-            hw_px = float(np.clip(float(g_hw_m[idx]) * f_px / max(z_v, 0.55) * 0.58, 3.8, 18.5))
-            bi = idx % len(sweep_b)
-            tier = int(g_tier[idx])
-            col = g_cols[tier]
-            tilt_y = -float(np.clip(hw_px * 0.72, 1.8, 10.0)) * (1.0 if (idx % 3 != 0) else 0.30)
-            sag = float(((idx % 5) - 2)) * 2.4
-            alp = 0.86 if tier in (1, 2, 3) else 0.72
-            draw_curved_stroke(
-                canvas, x_v + 0.68 * sm_len, y_v - 0.35 * tilt_y, x_v - 0.32 * sm_len, y_v + 0.65 * tilt_y,
-                sag, hw_px, sweep_b[bi], col, None, alp,
-                val_mod_tex=(sweep_v[bi] if sweep_v is not None else None), val_strength=0.06,
-            )
-            # Crisp wind-bent meadow blade accents in close 0.6-2.5m foreground
-            if z_v < 2.4 and (idx % 5 == 0):
-                b_h = float(np.clip(30.0 / max(z_v, 0.65), 14.0, 50.0))
-                draw_curved_stroke(
-                    canvas, x_v + 0.16 * sm_len, y_v + 0.35 * b_h, x_v - 0.24 * sm_len, y_v - 0.65 * b_h,
-                    -0.16 * b_h, max(2.6, hw_px * 0.38), sweep_b[(bi + 2) % len(sweep_b)], col, None, 0.84,
-                )
-        else:
-            # Bright white meadow wildflowers streaming right-to-left across 1-5m foreground!
-            rad_f = float(np.clip(float(f_sz[idx]) * f_px / max(z_v, 0.65), 2.5, 10.5))
-            sm_f = float(np.clip(0.12 * (20.85 / 24.0) * f_px / max(z_v, 0.65), rad_f * 2.4, 68.0))
-            bi = idx % len(sweep_b)
-            draw_curved_stroke(
-                canvas, x_v + 0.72 * sm_f, y_v, x_v - 0.28 * sm_f, y_v + float(((idx % 3) - 1)) * 1.2,
-                0.0, rad_f * 0.54, sweep_b[bi], flw_w, None, 0.84,
-            )
-            draw_curved_stroke(
-                canvas, x_v + 0.22 * sm_f, y_v, x_v - 0.30 * sm_f, y_v,
-                0.0, rad_f * 0.76, sweep_b[(bi + 1) % len(sweep_b)], flw_w, None, 0.95,
-            )
-            if rad_f >= 3.8:
-                draw_curved_stroke(
-                    canvas, x_v - 0.08 * sm_f + rad_f * 0.4, y_v, x_v - 0.08 * sm_f - rad_f * 0.4, y_v,
-                    0.0, rad_f * 0.36, sweep_b[bi], flw_c, None, 0.86,
-                )
+    for idx in f_vis[np.argsort(-fz_cam[f_vis])]:
+        x_v, y_v, z_v = float(fx[idx]), float(fy[idx]), float(fz_cam[idx])
+        ix_f = int(np.clip(round(x_v), 0, W - 1))
+        iy_f = int(np.clip(round(y_v), 0, H - 1))
+        if obj_id is not None and obj_id[iy_f, ix_f] != 1:
+            continue
+        f_fade = float(np.clip((z_v - 1.90) / 0.65, 0.0, 1.0) * np.clip((13.5 - z_v) / 2.2, 0.0, 1.0))
+        if f_fade < 0.05:
+            continue
+        rad_f = float(np.clip(float(f_sz[idx]) * f_px / max(z_v, 1.90), 5.0, 18.0))
+        bi = int(idx) % len(flw_p)
+        rot_f = float(f_rot[idx])
+        draw_stamp(canvas, x_v, y_v, rad_f * 1.10, rad_f * 0.78, rot_f, flw_p[bi], flw_w, alpha_scale=0.88 * f_fade)
+        draw_stamp(canvas, x_v, y_v, rad_f * 0.65, rad_f * 0.48, rot_f, flw_c_b[bi], flw_c, alpha_scale=0.86 * f_fade)
 
 
 
@@ -1637,10 +1869,30 @@ def render_painterly_frame(cache_npz_path, anchors, brushes, params=None,
             prev_cam = tm.get_camera_pose(322)
 
     # ------------------------------------------------------------------
+    # ROUND S5f: PURE-2D WIDE-ANGLE YUASA BG ANIMATION (05-01a & 05-01b strictly on 12fps twos!)
+    # Bypasses rigid 3D pinhole mesh & 3D cloud parallax; flows straight into shared Pass D finishing & audit!
+    # ------------------------------------------------------------------
+    if override_info is None and info.get("shot_id") in ("05-01a", "05-01b"):
+        import yuasa_opening as yo
+        f24_curr_y = int(info.get("frame_idx_24", frame_idx * 2))
+        canvas = yo.render_yuasa_opening_canvas(
+            W, H, sky, brushes, info["shot_id"], f24_curr_y,
+            draw_curved_stroke, draw_stamp,
+        )
+        b_state_y = int(info.get("content_f12", frame_idx)) % 3
+        return _finish_and_save_canvas(canvas, H, W, b_state_y, params, False, int(info.get("content_f12", frame_idx)), out_png)
+
+    # ------------------------------------------------------------------
     # LAYER 0: CANVAS BASE & CHARACTER BLOCKOUT MASK (obj_id == 9, Item 6)
     # ------------------------------------------------------------------
     sky_bg = build_sky_background(H, W, cam_R, focal_mm, sensor_w_mm, sky)
-    is_sky_pix = (obj_id == 0)
+    if override_info is None and info.get("shot_id") == "05-01a":
+        # Match 05-01c / static_03 airy luminous pastel summer blue so 05-01a -> 05-01b -> 05-01c cuts seamlessly!
+        sky_bg = np.clip(
+            sky_bg * 0.56 + sky["mid_sky"][None, None, :] * 0.24 + sky["horizon"][None, None, :] * 0.20,
+            0.04, 0.96
+        ).astype(np.float32)
+    is_sky_pix = ((obj_id == 0) | (obj_id == 2) | (obj_id == 3)) if (override_info is None and info.get("shot_id") in ("05-01a", "05-01b")) else (obj_id == 0)
     char_mask = (obj_id == 9)
     has_char = bool(np.any(char_mask))
     ground_base = base_rgb
@@ -1674,6 +1926,8 @@ def render_painterly_frame(cache_npz_path, anchors, brushes, params=None,
     # ------------------------------------------------------------------
     # SHOT-LEVEL UNIFIED LOW-FREQUENCY CAMERA MOTION FIELD (chorus1_revision_01_004.md Item 1 & cuts_handoff!)
     # ------------------------------------------------------------------
+    if m_prof_24 is None and info_24 is not None and override_info is None:
+        m_prof_24 = get_shot_motion_profile_24(int(info_24["frame_idx_24"]), W, H, params)
     if m_prof_24 is not None:
         m_prof = m_prof_24 if params["enable_motion_stretch"] else {
             "g_tx": 0.0, "g_ty": 0.0, "g_roll": 0.0, "g_zoom": 0.0, "spd_g_w": 0.0,
@@ -1764,6 +2018,11 @@ def render_painterly_frame(cache_npz_path, anchors, brushes, params=None,
     if override_info is None and shot == "F6":
         is_artif_f6 = (typ == 0) & ((anchors["aux"] > 2.25) | clip_up)
         vis = vis & (~is_artif_f6)
+
+    # Round S5d: On 05-01a/05-01b all hills, meadow currents & flowers render cleanly in _draw_opening_b_corridor_grass_and_flowers!
+    if override_info is None and info.get("shot_id") in ("05-01a", "05-01b"):
+        is_stray_open = clip_up | (typ <= 5)
+        vis = vis & (~is_stray_open)
 
     # Breathing state strictly locked to 12fps twos content cycle!
     b_state = (int(info.get("content_f12", frame_idx)) // 2) % 3
@@ -1923,6 +2182,14 @@ def render_painterly_frame(cache_npz_path, anchors, brushes, params=None,
                     col = np.clip(base_c * (1.0 + 0.020 * rc) + np.array([0.018, 0.008, -0.018], dtype=np.float32) * (-rc), 0.06, 0.96).astype(np.float32)
                 v_str = 0.036
                 sky_alp_use = min(sky_alp_use, 0.56)
+            elif override_info is None and info.get("shot_id") == "05-01a":
+                # Round S5c: Bold luminous pastel-blue painterly washes matching 05-01c / static_03!
+                mx_i = int(np.clip(round(0.5 * (x0 + x1)), 0, W - 1))
+                my_i = int(np.clip(round(0.5 * (y0 + y1)), 0, H - 1))
+                base_c = sky_bg[my_i, mx_i]
+                col = np.clip(base_c * (1.0 + 0.042 * rc) + (sky["horizon"] - sky["zenith"]) * (0.055 * rc), 0.04, 0.96).astype(np.float32)
+                v_str = 0.034
+                sky_alp_use = min(params["sky_stroke_alpha"] * 0.95, 0.72)
             else:
                 el_rad = float(anchors["aux"][idx])
                 base_c = pal.sky_gradient_color(el_rad, sky)
@@ -1944,8 +2211,9 @@ def render_painterly_frame(cache_npz_path, anchors, brushes, params=None,
     # Opening Scheme B (Item 1): On 05-01a & 05-01b use finite-distance 3D clouds (D=160-240m) so linear translation
     # produces unmistakable right-to-left cloud parallax matching 05-01b's grass flow!
     sid_curr = info.get("shot_id", "")
+    f24_curr = int(info.get("frame_idx_24", frame_idx * 2))
     if override_info is None and sid_curr in ("05-01a", "05-01b"):
-        _draw_opening_b_finite_clouds(sky_canvas, cam_pos, cam_R, focal_mm, sensor_w_mm, sky, brushes, W, H, sid_curr)
+        _draw_opening_b_finite_clouds(sky_canvas, cam_pos, cam_R, focal_mm, sensor_w_mm, sky, brushes, W, H, sid_curr, f24_idx=f24_curr)
         cld_ids = np.array([], dtype=np.int64)
     else:
         cld_ids = vis_idx[cld_mask]
@@ -2452,7 +2720,9 @@ def render_painterly_frame(cache_npz_path, anchors, brushes, params=None,
 
             m_low = 0.014 if wind_state == "aftermath" else params["motion_thresh_low"]
             m_high = max(params["motion_thresh_high"], m_low + 0.032)
-            use_motion = (params["enable_motion_stretch"] and spd_g_w > m_low) or (eff_abstraction > 0.10)
+            # Round S5 (Section 3.3 Horizon Lock): Keep 05-01a and 05-01b distant hill ridge (>24m) at 0% trail!
+            allow_b_motion = not (sid_curr == "05-01a" or (sid_curr == "05-01b" and z_d > 24.0))
+            use_motion = allow_b_motion and ((params["enable_motion_stretch"] and spd_g_w > m_low) or (eff_abstraction > 0.10))
 
             if use_motion:
                 m_frac = float(np.clip((spd_g_w - m_low) / (m_high - m_low), 0.0, 1.0))
@@ -2507,6 +2777,12 @@ def render_painterly_frame(cache_npz_path, anchors, brushes, params=None,
                         hw_tier_cap = (0.042 if is_large_tier else 0.028) * H
                         hw = min(max(hw * (1.0 + 0.52 * m_frac), 0.010 * H), hw_tier_cap, max(0.010 * H, 0.165 * total_len))
 
+            # Round S5c: On 05-01b keep gentle horizontal distant rolling hill strokes (typ==2 & lod==4) for soft
+            # undulating double-hill pastoral horizon, filtering ONLY steep/vertical outliers (ramps/spikes) & near lod==3!
+            if override_info is None and sid_curr == "05-01b":
+                if (l_id == 3 and z_d < 36.0) or (abs(y1 - y0) > 0.22 * max(abs(x1 - x0), 1.0)) or (min(y0, y1) - hw < 0.37 * H):
+                    continue
+
             protect_char_now = not (shot == "F1" and eff_abstraction > 0.32 and not is_east_dissolve)
             draw_curved_stroke(canvas, x0, y0, x1, y1, sag, hw, b_tex,
                                col0.astype(np.float32),
@@ -2545,7 +2821,7 @@ def render_painterly_frame(cache_npz_path, anchors, brushes, params=None,
             (shot == "F1" and float(info.get("local_beat", 0.0)) >= 7.2)
             or (info.get("special_mode") == "f4_dissolve")
         )
-    if eff_abstraction > 0.25 and not is_f2_roll and shot in ("F1", "F4"):
+    if eff_abstraction > 0.25 and not is_f2_roll and shot in ("F1", "F4") and sid_curr not in ("05-01a", "05-01b"):
         abs_k = float(np.clip((eff_abstraction - 0.25) / 0.65, 0.0, 1.0))
         # Genuine eastward brushstroke dissolve ("抽象度溶解") sweeps bold wind-blown strokes across whole frame!
         n_abs = int(round((460 if is_east_dissolve_frame else 125) * abs_k))
@@ -2599,7 +2875,7 @@ def render_painterly_frame(cache_npz_path, anchors, brushes, params=None,
     if override_info is None and sid_curr in ("05-01a", "05-01b"):
         _draw_opening_b_corridor_grass_and_flowers(
             canvas, cam_pos, cam_R, focal_mm, sensor_w_mm, sky, brushes,
-            W, H, eff_frame, sid_curr, m_prof, params,
+            W, H, eff_frame, sid_curr, m_prof, params, obj_id=obj_id, depth=depth, f24_idx=f24_curr,
         )
 
     if override_info is None and shot == "F3" and info.get("special_mode") == "f3b_hat_hold":
@@ -2770,6 +3046,11 @@ def render_painterly_frame(cache_npz_path, anchors, brushes, params=None,
     # ==================================================================
     # PASS D: FINISHING LAYER (Paper texture + Unified Film Look, Section 7.2 #7)
     # ==================================================================
+    return _finish_and_save_canvas(canvas, H, W, b_state, params, is_macro_frame, frame_idx, out_png)
+
+
+def _finish_and_save_canvas(canvas, H, W, b_state, params, is_macro_frame, frame_idx, out_png):
+    """Shared Pass D finishing pass: cold-press paper tooth, film look, cyan-AA guard & forbidden-color audit."""
     paper = get_paper_texture(H, W, state=b_state if params["enable_breathing"] else 0)
     p_str = params["paper_strength"] * (1.75 if is_macro_frame else 1.0)
     canvas = canvas * (1.0 + p_str * paper[..., None])

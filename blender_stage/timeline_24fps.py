@@ -28,9 +28,9 @@ TOTAL_FRAMES_24 = 708  # 29.500s (64 beats = 29.538s -> -0.92f, EVEN so 100% pur
 # (shot_id, shot_group, f24_start, f24_end, cam_on_ones, special_mode, beat_start, beat_end)
 # Every boundary is EVEN -> every shot length is EVEN -> ZERO 1-frame or 3-frame holds!
 SHOTS_24 = [
-    ("05-01a", "F1",   0,  22, True,  "f1a_pitch_down",    0.0,  2.0),  # 22f (-0.15f @ Beat 2)
-    ("05-01b", "F1",  22,  66, True,  "f1b_skim_const",    2.0,  6.0),  # 44f (-0.46f @ Beat 6)
-    ("05-01c", "F1",  66,  88, False, "f1c_still_diss",    6.0,  8.0),  # 22f (-0.62f @ Beat 8)
+    ("05-01a", "F1",   0,  22, False, "f1a_yuasa_dive",    0.0,  2.0),  # 22f = 11 sheets @ 12fps on-2s (-0.15f @ Beat 2)
+    ("05-01b", "F1",  22,  66, False, "f1b_yuasa_meadow",  2.0,  6.0),  # 44f = 22 sheets @ 12fps on-2s (-0.46f @ Beat 6)
+    ("05-01c", "F1",  66,  88, False, "f1c_still_diss",    6.0,  8.0),  # 22f (-0.62f @ Beat 8) — LOCKED BY DIRECTOR!
     ("05-02",  "F2",  88, 132, True,  "f2_roll_accel",     8.0, 12.0),  # 44f (-0.92f @ Beat 12)
     ("05-03a", "F3", 132, 156, False, "f3a_still_petal",  12.0, 14.0),  # 24f (+0.92f @ Beat 14)
     ("05-03b", "F3", 156, 178, False, "f3b_hat_hold",     14.0, 16.0),  # 22f (+0.77f @ Beat 16)
@@ -120,21 +120,10 @@ def get_shot_info_24(f24: int, cut_overrides=None) -> dict:
         abstraction = 0.0
 
     elif shot_id == "05-01b":
-        # Opening Scheme B continuation: constant-speed pure low-altitude horizontal skim (+3.5 deg pitch, full speed!)
+        # Opening Scheme B continuation: constant-speed low-altitude meadow skim (+3.5 deg pitch, full speed!)
+        # Dedicated wet-on-wet midground bands + 0%-trail crisp horizon + 0%-trail flowers (pure hard cut at Beat 6!)
         wind_state = "gale"
-        abstraction = 0.56
-        # Beat Impact Stop (Candidate A) ramps last 2-4 frames cleanly to peak dry-brush streak right before Beat 6!
-        if ov.get("cut2_f1b_f1c", "A") == "A":
-            if (fe - f24) <= 2:
-                abstraction = 0.84
-            elif (fe - f24) <= 4:
-                abstraction = 0.72
-        else:
-            # Candidate B (一笔扫过): wide sunlit-meadow brush wipe on last 4 frames before Beat 6!
-            rem = fe - f24
-            if rem <= 4:
-                step = (4 - rem) // 2  # 0 on -4/-3, 1 on -2/-1 (pure 2-frame steps!)
-                wipe_spec = {"target_f24": 66, "progress": 0.42 if step == 0 else 0.84, "dir_x": +1.0, "seed": 112}
+        abstraction = 0.0
 
     elif shot_id == "05-01c":
         # 100% STILL clean panorama (Anchor 1 at f24=78)! Pure hard cut per handoff Section 7 (ZERO pre-cut dissolve!)
@@ -296,18 +285,24 @@ def get_camera_pose_24(f24: int, cut_overrides=None) -> dict:
     b = info["local_beat"]
 
     if sid in ("05-01a", "05-01b"):
-        # chorus1_revision_03.md Item 1 (Opening Scheme B):
-        # Continuous constant-velocity straight-line glide across f24 = 0..65 (~20.85 m/s, 80% max speed),
-        # IDENTICAL position trajectory, z=+0.45m, yaw=78.0 deg, focal=24mm across BOTH 05-01a and 05-01b!
-        # 05-01a looks +50.0 deg higher (+53.5 deg into sky with fast bottom grass tips & finite-distance clouds),
-        # then hard-cuts at Beat 2 (f24=22) directly to 05-01b (+3.5 deg low-altitude meadow skim)!
+        # Round S5e (Director revision): Dynamic swooping low-altitude flight with subtle downward pitch tilt!
+        # Continuous constant-velocity glide across f24 = 0..65 (36.7m / 2.71s = 13.5 m/s, zero abrupt braking!):
+        #   - 05-01a (f=0..21): pitches gently downward (+54 deg -> +41 deg) as swooping sky transitions toward grass tips!
+        #   - 05-01b (f=22..65): dives gently closer to the sunlit meadow (z=1.25m -> 0.75m, pitch +7.0 deg -> -4.5 deg,
+        #     subtle yaw arc 76->85 deg, zero roll!) so rushing grass-sea fills frame before hard-cutting to still 05-01c!
         u_f1 = float(np.clip(float(f24) / 65.0, 0.0, 1.0))
-        x = -62.0 + 55.5 * u_f1
-        y = -15.3 + 10.5 * u_f1
-        z = float(tm.terrain_height(x, y)) + 0.45
+        x = -46.0 + 36.0 * u_f1
+        y = -12.8 + 7.2 * u_f1
+        if sid == "05-01a":
+            z = float(tm.terrain_height(x, y)) + (1.15 - 0.18 * u)
+            pitch = 54.0 - 13.0 * u
+            yaw = 74.0 + 5.0 * u
+        else:
+            z = float(tm.terrain_height(x, y)) + (1.25 - 0.50 * u)
+            pitch = 7.0 - 11.5 * u
+            yaw = 76.0 + 9.0 * u
         pos = np.array([x, y, z], dtype=np.float64)
-        pitch = 53.5 if sid == "05-01a" else 3.5
-        R = tm.yaw_pitch_roll_matrix(78.0, pitch, 0.0)
+        R = tm.yaw_pitch_roll_matrix(yaw, pitch, 0.0)
         focal = 24.0
 
     elif sid == "05-01c":
