@@ -769,14 +769,88 @@ def _pose_live_f4b_hand(b: float):
     bpy.context.view_layer.update()
 
 
+def _pose_live_f6c_hand(f24: int):
+    """Round S9: Reuse live 17-bone articulated male hand rig for 05-06c!
+    Reaches gracefully UP FROM THE BOTTOM-RIGHT of the frame (rhyming directly with 05-04b!)
+    with slender index & middle fingertips extending toward the hovering cobalt ink drop,
+    ring/pinky/thumb softly curled in a delicate nocturnal gesture!
+    """
+    import timeline_24fps as t24
+    arm, m_obj, _, _ = _ensure_live_f4b_hand_rig()
+    m_obj.hide_render = False
+    m_obj.hide_viewport = False
+
+    # Align rig directly to 05-06c subjective macro camera (f24 = 654, focal = 65mm)
+    p6c = t24.get_camera_pose_24(654)
+    cam_p = Vector(p6c["pos"])
+    R_cam = p6c["R"]
+    right_c = Vector(R_cam[:, 0])
+    up_c = Vector(R_cam[:, 1])
+    fwd_c = Vector(-R_cam[:, 2])
+
+    # Slender hand rising gracefully from bottom-right, canted gently left-upward toward the hovering ink drop
+    ang_tilt = math.radians(17.0)
+    z_hand = (up_c * math.cos(ang_tilt) - right_c * math.sin(ang_tilt)).normalized()
+    y_hand = fwd_c.normalized()
+    x_hand = y_hand.cross(z_hand).normalized()
+    z_hand = x_hand.cross(y_hand).normalized()
+
+    sc_x, sc_y, sc_z = 0.235, 0.245, 0.285
+    M_rot = Matrix((
+        (x_hand.x * sc_x, y_hand.x * sc_y, z_hand.x * sc_z, 0.0),
+        (x_hand.y * sc_x, y_hand.y * sc_y, z_hand.y * sc_z, 0.0),
+        (x_hand.z * sc_x, y_hand.z * sc_y, z_hand.z * sc_z, 0.0),
+        (0.0,             0.0,             0.0,             1.0),
+    ))
+    arm.matrix_world = M_rot
+    bpy.context.view_layer.update()
+
+    pb = arm.pose.bones
+    # Subtle delicate yearning lift across the 3 sheets (f24 = 654, 656, 658)
+    u_tip = float(np.clip((int(f24) - 654) / 4.0, 0.0, 1.0))
+    if "forearm" in pb:
+        pb["forearm"].rotation_mode = 'XYZ'
+        pb["forearm"].rotation_euler = Euler((math.radians(-4.0), math.radians(-16.0), math.radians(3.0)), 'XYZ')
+    if "hand" in pb:
+        pb["hand"].rotation_mode = 'XYZ'
+        pb["hand"].rotation_euler = Euler((math.radians(-6.0 - 2.0 * u_tip), math.radians(12.0), math.radians(-3.0)), 'XYZ')
+
+    # Delicate yearning reach: index & middle slenderly extended together (NO wide V peace-sign gap!),
+    # ring & pinky stepping gracefully lower, thumb softly cradling inward — unmistakably Amy's hand rhyming with 05-04b!
+    pose_f6c = [
+        ("thumb",  18.0, 14.0,  8.0, +14.0),
+        ("index",   3.0,  6.0,  4.0,  +4.5),
+        ("middle",  8.0, 11.0,  7.0,  -1.5),
+        ("ring",   18.0, 22.0, 14.0,  -8.0),
+        ("pinky",  28.0, 30.0, 18.0, -15.0),
+    ]
+    for fname, c1, c2, c3, sp in pose_f6c:
+        for bname, rx_d, rz_d in [
+            (f"{fname}_01", c1 - 1.4 * u_tip, sp),
+            (f"{fname}_02", c2 - 0.9 * u_tip, 0.2 * sp),
+            (f"{fname}_03", c3, 0.0),
+        ]:
+            if bname in pb:
+                pb[bname].rotation_mode = 'XYZ'
+                pb[bname].rotation_euler = Euler((math.radians(rx_d), 0.0, math.radians(rz_d)), 'XYZ')
+
+    bpy.context.view_layer.update()
+    # Position index fingertip cleanly at lower-center-right (~0.60m from 65mm lens -> slender graceful fingertips,
+    # 3-4 fingers visible, poetic space between reaching fingertip and hovering cobalt ink drop!)
+    tip_world = arm.matrix_world @ pb["index_03"].tail
+    target_tip = cam_p + fwd_c * 0.60 + right_c * 0.014 - up_c * (0.012 - 0.005 * u_tip)
+    arm.matrix_world = Matrix.Translation(target_tip - tip_world) @ arm.matrix_world
+    bpy.context.view_layer.update()
+
+
 def set_blockout_visibility_for_info(info: dict, mode: str = "frames"):
-    """24fps-native visibility & expressive live 17-bone 05-04b hand animation driven from timeline_24fps!"""
+    """24fps-native visibility & expressive live 17-bone 05-04b / 05-06c hand animation driven from timeline_24fps!"""
     vis = {
         "Amy_Lying": False,
         "Amy_F4_RaisedArm": False,
         "F6c_Fingertip": False,
     }
-    use_live_f4b = False
+    use_live_hand = False
 
     if mode in ("turnaround", "aerial", "swim"):
         vis["Amy_Lying"] = True
@@ -793,12 +867,14 @@ def set_blockout_visibility_for_info(info: dict, mode: str = "frames"):
             vis["Amy_Lying"] = True
         elif sid == "05-04b" or (shot == "F4" and b >= 8.5):
             # Round S8c (Director: organic articulated human hand motion, NOT rigid translation!)
-            use_live_f4b = True
+            use_live_hand = True
             _pose_live_f4b_hand(b)
         elif sm == "f6_tip_macro":
-            vis["F6c_Fingertip"] = True
+            # Round S9: Live 17-bone slender hand reaching UP from bottom edge, rhyming with 05-04b!
+            use_live_hand = True
+            _pose_live_f6c_hand(int(info.get("frame_idx_24", 654)))
 
-    if not use_live_f4b and _LIVE_F4B_RIG is not None:
+    if not use_live_hand and _LIVE_F4B_RIG is not None:
         _, m_live, _, _ = _LIVE_F4B_RIG
         if m_live.name in bpy.data.objects:
             m_live.hide_render = True

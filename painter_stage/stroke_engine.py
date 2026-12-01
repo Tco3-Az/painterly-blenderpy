@@ -896,26 +896,109 @@ def _paint_cel_character_pass(canvas, base_rgb, char_mask, brushes, sky, shot, i
                 stitch_m = is_cuff & (np.abs(d_below - 15.0) < 1.2)
                 char_buf[stitch_m] = char_buf[stitch_m] * 0.75 + cuff_shd[None, :] * 0.25
     elif is_f6c_tip:
-        # Round S8: Crisp moonlit-blue backlit rim light on slim male fingertips reaching toward glowing blue ink drop!
-        lum_t = 0.299 * sub_rgb[..., 0] + 0.587 * sub_rgb[..., 1] + 0.114 * sub_rgb[..., 2]
+        # Round S9b: 17-bone slender male fingertips reaching up from bottom-right (rhyming directly with 05-04b!)
+        # Clean silhouette-locked Yorushika cel-gouache nocturnal pale skin (ZERO burnt dark tips, ZERO patchy Cycles blobs!)
+        # + true outward-normal directional cobalt-blue reflection rim kissing the fingertip edges facing the ink drop!
+        yy_t, xx_t = np.mgrid[0:bh, 0:bw].astype(np.float32)
+        fx_t = xx_t / max(float(bw), 1.0)
+        fy_t = yy_t / max(float(bh), 1.0)
+        gx_t = float(bx0) + xx_t
+        gy_t = float(by0) + yy_t
+
+        # Viewport-border-safe interior distance (NEVER draws a rim bar along bottom/right viewport crop!)
         cur_m = local_mask.copy()
         dist_t = np.zeros((bh, bw), dtype=np.float32)
-        for step_d in range(1, 7):
+        for step_d in range(1, 20):
             if not np.any(cur_m):
                 break
             er = cur_m.copy()
             er[1:, :] &= cur_m[:-1, :]; er[:-1, :] &= cur_m[1:, :]
             er[:, 1:] &= cur_m[:, :-1]; er[:, :-1] &= cur_m[:, 1:]
+            if by0 > 0:
+                er[0, :] = False
+            if by1 < H:
+                er[-1, :] = False
+            if bx0 > 0:
+                er[:, 0] = False
+            if bx1 < W:
+                er[:, -1] = False
             dist_t[cur_m & (~er)] = float(step_d)
             cur_m = er
-        dist_t[cur_m] = 7.0
-        tip_deep = np.array([0.115, 0.145, 0.245], dtype=np.float32)
-        tip_mid  = np.array([0.195, 0.245, 0.385], dtype=np.float32)
-        tip_rim  = np.array([0.460, 0.585, 0.845], dtype=np.float32)
-        char_buf[local_mask] = np.where((lum_t[local_mask] > 0.18)[:, None], tip_mid, tip_deep)
-        rim_t = local_mask & (dist_t >= 1.0) & (dist_t <= 5.0)
-        rk_t = np.clip((5.2 - dist_t) / 4.2, 0.0, 1.0) * 0.78
-        char_buf[rim_t] = char_buf[rim_t] * (1.0 - rk_t[rim_t, None]) + tip_rim[None, :] * rk_t[rim_t, None]
+        dist_t[cur_m] = 20.0
+
+        # Smooth silhouette field to compute clean outward 2D boundary normals for true directional cobalt rim lighting!
+        sm_m = local_mask.astype(np.float32)
+        for _ in range(4):
+            pm = np.pad(sm_m, 1, mode='edge')
+            sm_m = (
+                pm[:-2, :-2] + pm[:-2, 1:-1] + pm[:-2, 2:]
+                + pm[1:-1, :-2] + pm[1:-1, 1:-1] + pm[1:-1, 2:]
+                + pm[2:, :-2] + pm[2:, 1:-1] + pm[2:, 2:]
+            ) / 9.0
+        # Outward normal points from inside (1) -> outside (0), i.e., -grad(sm_m)
+        gy_m, gx_m = np.gradient(sm_m)
+        nx_out = -gx_m
+        ny_out = -gy_m
+        nlen = np.sqrt(nx_out * nx_out + ny_out * ny_out) + 1e-5
+        nx_out /= nlen
+        ny_out /= nlen
+
+        # Direction from each pixel toward the hovering cobalt ink drop (~560, ~235)
+        to_ix = 560.0 - gx_t
+        to_iy = 235.0 - gy_t
+        to_d = np.sqrt(to_ix * to_ix + to_iy * to_iy) + 1e-5
+        to_ix /= to_d
+        to_iy /= to_d
+        # Positive ONLY on the upper-left fingertip edges & finger shafts physically facing the cobalt ink drop!
+        facing_ink = np.clip(nx_out * to_ix + ny_out * to_iy, 0.0, 1.0)
+        # Smooth proximity falloff (strongest on leading index/middle fingertips closest to ink drop, softer toward palm)
+        prox_ink = np.clip(1.0 - (to_d - 140.0) / 480.0, 0.20, 1.0)
+
+        # Heavily smoothed subtle anatomical hint ONLY (0.10 weight — ZERO harsh dark shadow patches on fingertips!)
+        lum_t = 0.299 * sub_rgb[..., 0] + 0.587 * sub_rgb[..., 1] + 0.114 * sub_rgb[..., 2]
+        lum_sm = lum_t.copy()
+        for _ in range(11):
+            pl = np.pad(lum_sm, 1, mode='edge')
+            lum_sm = (
+                pl[:-2, :-2] + pl[:-2, 1:-1] + pl[:-2, 2:]
+                + pl[1:-1, :-2] + pl[1:-1, 1:-1] + pl[1:-1, 2:]
+                + pl[2:, :-2] + pl[2:, 1:-1] + pl[2:, 2:]
+            ) / 9.0
+        lt_vals = lum_sm[local_mask]
+        q20, q82 = float(np.percentile(lt_vals, 20)), float(np.percentile(lt_vals, 82))
+        ln_t = np.clip((lum_sm - q20) / max(q82 - q20, 0.05), 0.0, 1.0)
+
+        # Warm-neutral moonlit pale male skin palette (unmistakably human hand under night sky + cobalt reflection!)
+        tip_deep = np.array([0.172, 0.196, 0.302], dtype=np.float32)  # shadowed lower palm / right finger plane
+        tip_mid  = np.array([0.298, 0.332, 0.448], dtype=np.float32)  # cool moonlit pale male skin midtone
+        tip_lit  = np.array([0.422, 0.464, 0.582], dtype=np.float32)  # softly illuminated upper-left finger plane
+        tip_rim  = np.array([0.445, 0.640, 0.945], dtype=np.float32)  # crisp painted cobalt ink reflection rim!
+        tip_line = np.array([0.092, 0.122, 0.222], dtype=np.float32)  # delicate Moebius contour line
+
+        # Clean smooth directional shading flowing organically down each slender finger (ZERO hard horizontal knuckle bands!)
+        thin_t = np.clip((18.0 - dist_t) / 17.0, 0.0, 1.0)
+        sh_t = 0.52 * prox_ink + 0.28 * (1.0 - fy_t) + 0.12 * thin_t + 0.08 * ln_t
+        t_lo = np.clip((sh_t - 0.24) / 0.34, 0.0, 1.0)[..., None]
+        t_hi = np.clip((sh_t - 0.56) / 0.28, 0.0, 1.0)[..., None]
+        base_tc = tip_deep * (1.0 - t_lo) + tip_mid * (t_lo * (1.0 - t_hi)) + tip_lit * (t_lo * t_hi)
+        char_buf[local_mask] = base_tc[local_mask]
+
+        # Smooth, luminous painterly cobalt-blue ink reflection rim strictly along the ink-facing upper-left edge of each finger!
+        # (Softly feathered inward so ZERO dark crease behind the rim!)
+        rim_w_px = 5.5 + 7.5 * (facing_ink ** 1.05) * prox_ink
+        rim_edge = np.clip((rim_w_px - dist_t) / np.maximum(rim_w_px, 1.0), 0.0, 1.0) ** 1.65
+        rim_face = np.clip((facing_ink - 0.10) / 0.55, 0.0, 1.0)
+        rk_t = np.clip(rim_edge * rim_face * (0.48 + 0.52 * prox_ink) * 0.88, 0.0, 0.88)
+        rim_m = local_mask & (rk_t > 0.015)
+        char_buf[rim_m] = char_buf[rim_m] * (1.0 - rk_t[rim_m, None]) + tip_rim[None, :] * rk_t[rim_m, None]
+
+        # Subtle UV-locked gouache paper warmth (matches 05-04b craft, zero noisy stippling!)
+        p_hand = get_paper_texture(H, W, state=b_state)[by0:by1, bx0:bx1]
+        char_buf[local_mask] = np.clip(char_buf[local_mask] * (1.0 + 0.035 * p_hand[local_mask, None]), 0.06, 0.95)
+
+        # Delicate 1.4px Moebius contour line along shadowed back/right edge of fingers (never overwrites lit cobalt rim!)
+        shd_edge = local_mask & (dist_t <= 1.5) & (facing_ink < 0.22)
+        char_buf[shd_edge] = char_buf[shd_edge] * 0.52 + tip_line[None, :] * 0.48
 
     # 3) 3D OBJECT-SPACE LOCKED SURFACE BRUSHSTROKES (Appendix 6.12: ONLY +-1px 3-state boil, ZERO swimming!)
     flat_b = brushes["flat"]
@@ -2398,11 +2481,14 @@ def render_painterly_frame(cache_npz_path, anchors, brushes, params=None,
         is_old_ring = (typ == 0) & (anchors["aux"] > 2.25) & (anchors["aux"] < 2.75)
         vis = vis & (~is_old_ring) & (~clip_up)
 
-    # Item 2d (chorus1_revision_03.md): Revoke screen-pinned F6 bottom grass fringe!
-    # Filter ONLY artificial sky-ring/f6-spike anchors (aux > 2.25) & near-plane clip_up rods,
-    # allowing ALL REAL 3D meadow terrain & normal ground grass (aux <= 2.25) to slide naturally out of frame!
+    # Round S9: Keep 05-05b macro petal against pure clean transparent deep-blue night sky (zero stray bottom grass spikes!)
+    if override_info is None and info.get("special_mode") == "f5_petal_macro":
+        vis = vis & (typ >= 6)
+
+    # Item 2d + Round S9d: On F6 filter artificial sky-ring/clip_up rods, near-lens lod<=1 vertical bars,
+    # AND bright daytime meadow ground flowers (typ==3 — Director: white ground flowers should not glow at night!)
     if override_info is None and shot == "F6":
-        is_artif_f6 = (typ == 0) & ((anchors["aux"] > 2.25) | clip_up)
+        is_artif_f6 = (typ == 3) | ((typ == 0) & ((anchors["aux"] > 2.25) | clip_up | ((lod <= 1) & (zm < 5.5))))
         vis = vis & (~is_artif_f6)
 
     # Round S5d: On 05-01a/05-01b all hills, meadow currents & flowers render cleanly in _draw_opening_b_corridor_grass_and_flowers!
@@ -2693,7 +2779,7 @@ def render_painterly_frame(cache_npz_path, anchors, brushes, params=None,
                     sag = 0.0
                     if abs(roll_rate) > 0.08 or abstraction > 0.45:
                         b_tex = broad_drag[b_idx]; v_tex = None
-            elif (params["enable_motion_stretch"] and spd_s_w > params["motion_thresh_low"]) or abstraction > 0.10:
+            elif shot != "F6" and ((params["enable_motion_stretch"] and spd_s_w > params["motion_thresh_low"]) or abstraction > 0.10):
                 use_s_spd = spd_s_w if spd_s_w > params["motion_thresh_low"] else 0.0
                 # Preserve horizontal painterly cumulus silhouette during gentle pitch tilts (F6a)!
                 m_cld = max(abstraction, float(np.clip((use_s_spd - 0.022) / 0.060, 0.0, 0.25)))
@@ -2720,7 +2806,13 @@ def render_painterly_frame(cache_npz_path, anchors, brushes, params=None,
                         b_tex = broad_drag[b_idx]; v_tex = None
 
             rc = float(anchors["rand_color"][idx])
-            base_c = sky["cloud_light"] if anchors["color_tier"][idx] >= 1 else sky["cloud_dark"]
+            if anchors["color_tier"][idx] >= 1:
+                base_c = sky["cloud_light"]
+            elif shot == "F6":
+                # Round S9: Keep F6 night clouds quiet luminous midnight-cobalt (never dark charcoal smudges against horizon!)
+                base_c = sky["cloud_dark"] * 0.28 + sky["cloud_light"] * 0.72
+            else:
+                base_c = sky["cloud_dark"]
             col = np.clip(base_c * (1.0 + 0.025 * rc), 0.03, 0.96).astype(np.float32)
             # Item 16.1: In night skies (Sky 4 & 5), keep clouds softly subtle so bright blue ink drops own the scene!
             night_cld_fade = 0.72 if sa >= 4 else 1.0
@@ -3191,8 +3283,8 @@ def render_painterly_frame(cache_npz_path, anchors, brushes, params=None,
 
             m_low = 0.014 if wind_state == "aftermath" else params["motion_thresh_low"]
             m_high = max(params["motion_thresh_high"], m_low + 0.032)
-            # Round S5/S8: Keep 05-01a, 05-01b distant hill ridge (>24m), AND 05-04a slow vertical ascent at 0% trail!
-            allow_b_motion = not (sid_curr in ("05-01a", "05-04a") or (sid_curr == "05-01b" and z_d > 24.0))
+            # Round S5/S8/S9: Keep 05-01a, 05-01b distant ridge (>24m), 05-04a vertical ascent, AND 05-06a tilt-up at 0% trail!
+            allow_b_motion = not (sid_curr in ("05-01a", "05-04a", "05-06a") or (sid_curr == "05-01b" and z_d > 24.0))
             use_motion = allow_b_motion and ((params["enable_motion_stretch"] and spd_g_w > m_low) or (eff_abstraction > 0.10))
 
             if use_motion:
@@ -3274,7 +3366,7 @@ def render_painterly_frame(cache_npz_path, anchors, brushes, params=None,
     # strictly BEHIND Amy's raised hand so his hand & white shirt cuff rise cleanly in front of both grass and sky!
     if override_info is None and sid_curr == "05-04b":
         draw_upward_framing_grass(
-            canvas, W, H, sky, brushes, int(info.get("content_f12", frame_idx)), "F5",
+            canvas, W, H, sky, brushes, int(info.get("content_f12", frame_idx)), "F4",
             roll_deg=0.0, cam_field=m_prof, abstraction=0.0,
             b_state=b_state, b_pos_px=b_pos_px, sample_bilinear_fn=_sample_bilinear,
         )
@@ -3463,8 +3555,9 @@ def render_painterly_frame(cache_npz_path, anchors, brushes, params=None,
         ink_rim = (day_rim * (1.0 - night_k) + pal.INK_NIGHT_RIM * night_k).astype(np.float32)
         ink_fade_max = 0.14 if night_k > 0.5 else 0.36
 
-        # Round S4c: Keep white wildflower petals crisp warm paper-white even in night sky (max 10% tint, zero grey overlap slice!)
-        pet_col = (pal.FLOWER_WHITE * (1.0 - 0.10 * sky["ambient_mix"]) + sky["cloud_light"] * (0.10 * sky["ambient_mix"])).astype(np.float32)
+        # Round S4c/S9d: Crisp warm paper-white petals on F5; subtly cooled moonlit ivory on deep-night F6!
+        pet_tint_k = (0.22 if shot == "F6" else 0.10) * sky["ambient_mix"]
+        pet_col = (pal.FLOWER_WHITE * (1.0 - pet_tint_k) + sky["cloud_light"] * pet_tint_k).astype(np.float32)
         pet_shad = (pal.FLOWER_CORE * (1.0 - 0.14 * sky["ambient_mix"]) + sky["cloud_dark"] * (0.14 * sky["ambient_mix"])).astype(np.float32)
 
         ink_vars = brushes.get("ink_var", None)
@@ -3489,6 +3582,11 @@ def render_painterly_frame(cache_npz_path, anchors, brushes, params=None,
             rad_px = float(fl["size_m"]) * f_px / max(fz, 0.08)
             if is_mac:
                 rad_px = float(np.clip(rad_px, 0.10 * H, 0.26 * H))
+            elif shot == "F6" and fl["kind"] == "ink":
+                # Round S9d (Kills anti_08_starfield): bold painterly watercolor blot hierarchy (~11px far -> ~50px foreground!)
+                rad_px = float(np.clip(rad_px * 1.18, 7.6, 0.052 * H))
+            elif shot == "F6" and fl["kind"] == "petal":
+                rad_px = float(np.clip(rad_px, 6.5, 0.036 * H))
             else:
                 rad_px = float(np.clip(rad_px, 2.2, 0.046 * H))
 
@@ -3498,32 +3596,102 @@ def render_painterly_frame(cache_npz_path, anchors, brushes, params=None,
             if fl["kind"] == "ink":
                 c_b = pal.apply_aerial_perspective(ink_body, fz, sky, near_start=12.0, far_scale=65.0, max_fade=ink_fade_max).astype(np.float32)
                 c_r = pal.apply_aerial_perspective(ink_rim, fz, sky, near_start=12.0, far_scale=65.0, max_fade=ink_fade_max).astype(np.float32)
-                # Round S4c: Dreamy slow 05-05a drops use 100% irregular matte paper-soaked watercolor ink_alpha;
-                # F6 fast-rising & frozen drops use rebuilt Pac-Man-free full-width paper-tooth ink_streak!
+
+                if is_mac and shot == "F6":
+                    # Round S9b: Authentic crisp wet-on-dry bottled-ink watercolor macro blotch on cold-press paper (05-06b & 05-06c)!
+                    # ZERO Gaussian outer glow/halo, ZERO symmetric bullseye spotlight — matches 05-05a / 05-06a brush DNA!
+                    r_mac = rad_px * (1.02 if info.get("special_mode") == "f6_ink_macro" else 0.72)
+                    pad_m = int(math.ceil(r_mac * 1.45)) + 6
+                    mx0 = max(0, int(math.floor(fx)) - pad_m)
+                    mx1 = min(W, int(math.ceil(fx)) + pad_m)
+                    my0 = max(0, int(math.floor(fy)) - pad_m)
+                    my1 = min(H, int(math.ceil(fy)) + pad_m)
+                    if mx1 > mx0 and my1 > my0:
+                        myy, mxx = np.mgrid[my0:my1, mx0:mx1].astype(np.float32)
+                        ca_i, sa_i = math.cos(fl["rot_rad"]), math.sin(fl["rot_rad"])
+                        lx_m = ((mxx - fx) * ca_i + (myy - fy) * sa_i) / max(r_mac * 1.06, 1.0)
+                        ly_m = (-(mxx - fx) * sa_i + (myy - fy) * ca_i) / max(r_mac * 0.96, 1.0)
+                        ang_m = np.arctan2(ly_m, lx_m)
+                        # Painterly faceted superellipse contour (matching house generate_ink_drop DNA, zero rubber amoeba!)
+                        p_sup = 2.45
+                        rad_sup = np.power(np.power(np.abs(lx_m), p_sup) + np.power(np.abs(ly_m), p_sup) + 1e-8, 1.0 / p_sup)
+                        wob = (
+                            1.0
+                            + 0.072 * np.cos(ang_m * 2.0 + 0.4)
+                            + 0.052 * np.sin(ang_m * 3.0 - 0.8 + b_state * 0.03)
+                            + 0.036 * np.cos(ang_m * 4.0 + 1.2)
+                            + 0.022 * np.sin(ang_m * 5.0 - 0.3)
+                        )
+                        # Real cold-press paper texture + real house ink_var watercolor swirl & granulation!
+                        paper_p = get_paper_texture(H, W, state=b_state)[my0:my1, mx0:mx1]
+                        uf_i = np.clip(0.5 * lx_m * 0.82 + 0.5, 0.0, 1.0)
+                        vf_i = np.clip(0.5 * ly_m * 0.82 + 0.5, 0.0, 1.0)
+                        swirl_v = _sample_bilinear(ink_vars[bi], uf_i, vf_i) if ink_vars is not None else np.zeros_like(lx_m)
+                        # Crisp ~2.2px wet-on-dry paper-tooth edge (broken naturally by paper valleys — ZERO 13px halo!)
+                        edge_tooth = 0.036 * paper_p + 0.028 * swirl_v
+                        rm_px = (rad_sup / wob + edge_tooth - 0.96) * r_mac
+                        a_m = np.clip((0.8 - rm_px) / 2.2, 0.0, 1.0).astype(np.float32)
+
+                        # Asymmetric bottled-ink pigment pooling: lighter translucent wash upper-left -> rich settled ultramarine lower-right!
+                        r_n = np.clip(rad_sup / wob, 0.0, 1.15)
+                        pool_grad = np.clip(0.50 + 0.42 * lx_m + 0.36 * ly_m + 0.24 * swirl_v, 0.0, 1.0)
+                        # Crisp irregular capillary drying tide-line strictly INSIDE the wet-on-dry perimeter!
+                        cap_bias = np.clip(0.45 + 0.55 * np.cos(ang_m - 0.9) + 0.30 * swirl_v, 0.12, 1.0)
+                        cap_ring = np.exp(-(((r_n - 0.90) / 0.055) ** 2)) * cap_bias * 0.82
+                        col_wash = np.array([0.440, 0.600, 0.915], dtype=np.float32)  # translucent pale cobalt showing paper tooth
+                        col_mid  = np.array([0.275, 0.435, 0.820], dtype=np.float32)  # bottled cobalt body
+                        col_pool = np.array([0.145, 0.270, 0.655], dtype=np.float32)  # dense settled ultramarine ink lobe
+                        col_edge = np.array([0.095, 0.195, 0.515], dtype=np.float32)  # crisp capillary drying edge!
+
+                        w_lo = np.clip((pool_grad - 0.22) / 0.48, 0.0, 1.0)[..., None]
+                        w_hi = np.clip((pool_grad - 0.58) / 0.36, 0.0, 1.0)[..., None]
+                        m_col = col_wash * (1.0 - w_lo) + col_mid * (w_lo * (1.0 - w_hi)) + col_pool * (w_lo * w_hi)
+                        m_col = m_col * (1.0 - cap_ring[..., None]) + col_edge * cap_ring[..., None]
+                        # Visible watercolor pigment granulation + cold-press paper valleys (ZERO uniform airbrush!)
+                        gran_mod = 0.16 * swirl_v + 0.14 * paper_p * (1.0 - 0.45 * pool_grad)
+                        m_col = np.clip(m_col * (1.0 + gran_mod[..., None]), 0.05, 0.94)
+                        dst_m = canvas[my0:my1, mx0:mx1]
+                        dst_m[:] = dst_m * (1.0 - a_m[..., None]) + m_col * a_m[..., None]
+                    continue
+
+                # Round S9d: Unified house-brush two-step painter for 05-06a & 05-06e:
+                #   1) Individual speed-scaled, tilted dry-brush paint stroke tail via house broad_drag
+                #      (slow hovering drifters get tiny subtle dabs; brisker weaving drops pull graceful tilted strokes!)
+                #   2) Irregular rotated organic watercolor ink blot via house ink_alpha right at leading head
                 use_streak = (
-                    still_w >= 0.45 and not is_mac and shot == "F6" and vel_px > 1.4 and has_ink_streak
+                    not is_mac and shot == "F6" and vel_px > 0.4
                 )
                 if use_streak:
                     ux_b, uy_b = -dvx / (vel_px + 1e-5), -dvy / (vel_px + 1e-5)
                     ang_s = math.atan2(uy_b, ux_b)
-                    rx_cap = rad_px * min(p_max_diam, 1.66) * 0.90
-                    rx_s = min(rx_cap, rad_px * 1.14 + vel_px * 0.28 * still_w)
-                    ry_s = rad_px * 1.02
-                    cx_s = fx + 0.34 * rx_s * ux_b
-                    cy_s = fy + 0.34 * rx_s * uy_b
-                    sv_t = brushes["ink_streak_var"][bi] if "ink_streak_var" in brushes else None
-                    alp_d = 0.95 if rad_px >= 10.0 else 0.88
+                    v_boost_s = float(fl.get("vel_boost", 1.0))
+                    rx_s = float(np.clip(rad_px * (0.42 + 0.64 * v_boost_s) + vel_px * 0.05, rad_px * 0.44, rad_px * 1.24))
+                    ry_s = rad_px * 0.60
+                    cx_s = fx + 0.66 * rx_s * ux_b
+                    cy_s = fy + 0.66 * rx_s * uy_b
+                    tail_col = (0.82 * c_b + 0.18 * c_r).astype(np.float32)
+                    bd_v = broad_drag_vals[bi] if broad_drag_vals is not None else None
+                    alp_t = float(np.clip((0.40 + 0.28 * v_boost_s) * (1.0 if rad_px >= 12.0 else 0.86), 0.34, 0.68))
                     draw_stamp(canvas, cx_s, cy_s, rx_s, ry_s, ang_s,
-                               brushes["ink_streak_alpha"][bi], c_b,
-                               edge_tex=brushes["ink_streak_edge"][bi], col_edge=c_r, alpha_scale=alp_d,
-                               val_tex=sv_t, val_strength=0.34)
+                               broad_drag[bi], tail_col,
+                               edge_tex=None, col_edge=None, alpha_scale=alp_t,
+                               val_tex=bd_v, val_strength=0.26)
+                    # 2) Leading irregular organic watercolor ink blotch (matching 05-05a / static_05 hand-dabbed DNA!)
+                    i_rng = np.random.default_rng(fid_h * 19 + 3)
+                    asp_i = float(i_rng.uniform(0.90, 1.12))
+                    v_t = ink_vars[bi] if ink_vars is not None else None
+                    alp_d = 0.96 if rad_px >= 12.0 else 0.91
+                    draw_stamp(canvas, fx, fy, rad_px * asp_i, rad_px / asp_i, fl["rot_rad"],
+                               brushes["ink_alpha"][bi], c_b,
+                               edge_tex=brushes["ink_edge"][bi], col_edge=c_r, alpha_scale=alp_d,
+                               val_tex=v_t, val_strength=0.34)
                 else:
                     if shot == "F5" and not is_mac:
                         rad_use = float(np.clip(rad_px * (1.40 if rad_px >= 9.0 else 1.18), 2.4, 0.052 * H))
                     else:
                         rad_use = rad_px
                     rx_d, ry_d, ang_d = rad_use, rad_use, fl["rot_rad"]
-                    if not is_mac and cam_spd_w > 0.015 and params["enable_motion_stretch"]:
+                    if not is_mac and shot != "F6" and cam_spd_w > 0.015 and params["enable_motion_stretch"]:
                         cu, cv, cloc = eval_camera_field_at(fx, fy, m_prof, W, H, is_sky=False)
                         if cloc > 2.0:
                             extra = min(max_tail_px * 0.45, rad_use * max_obj_frac * 0.65, cloc * 0.12)
@@ -3537,24 +3705,90 @@ def render_painterly_frame(cache_npz_path, anchors, brushes, params=None,
                                edge_tex=brushes["ink_edge"][bi], col_edge=c_r, alpha_scale=alp_d,
                                val_tex=v_t, val_strength=(0.40 if is_mac else 0.34))
             else:
+                if is_mac and info.get("special_mode") == "f5_petal_macro":
+                    # Round S9b: Authentic hand-painted gouache macro white wildflower petal on 05-05b!
+                    # Built with real house flat/sweep gouache strokes + real cold-press paper texture (ZERO stem stub, ZERO plaid grid!)
+                    L_mp = 0.255 * H  # ~184px half-length -> graceful delicate floating wildflower petal
+                    W_mp = L_mp * 0.38
+                    th_m = fl["rot_rad"]
+                    ca_m, sa_m = math.cos(th_m), math.sin(th_m)
+                    pbox = int(math.ceil(L_mp * 1.45)) + 10
+                    px0 = max(0, int(math.floor(fx)) - pbox)
+                    px1 = min(W, int(math.ceil(fx)) + pbox)
+                    py0 = max(0, int(math.floor(fy)) - pbox)
+                    py1 = min(H, int(math.ceil(fy)) + pbox)
+                    if px1 > px0 and py1 > py0:
+                        ph_b, pw_b = py1 - py0, px1 - px0
+                        pyy, pxx = np.mgrid[py0:py1, px0:px1].astype(np.float32)
+                        dxp = pxx - fx
+                        dyp = pyy - fy
+                        u_r = (dxp * ca_m + dyp * sa_m) / L_mp
+                        v_r = (-dxp * sa_m + dyp * ca_m) / W_mp
+                        # Graceful slender cupped wildflower petal arch (soft natural tapered/rounded outer tip, zero notch bite!)
+                        v_c = v_r - (0.34 * (u_r * u_r - 0.34) + 0.06 * u_r)
+                        u01 = (u_r + 1.0) * 0.5
+                        u_s = np.clip(u01, 0.0, 1.0)
+                        asym = 1.0 + 0.14 * np.where(v_c >= 0, 1.0, -1.0) * (u_s ** 0.75)
+                        hw_p = (np.maximum(u_s, 0.0) ** 0.66) * (np.maximum(1.0 - u_s, 0.0) ** 0.46) * 2.42 * asym
+                        paper_pt = get_paper_texture(H, W, state=b_state)[py0:py1, px0:px1]
+                        in_p = (u01 > 0.0) & (u01 < 1.0)
+                        sdf_p = (np.abs(v_c) - hw_p) * W_mp + paper_pt * 1.4
+                        a_p = np.where(in_p, np.clip((0.9 - sdf_p) / 2.1, 0.0, 1.0), 0.0).astype(np.float32)
+                        a_p *= np.clip(u01 / 0.025, 0.0, 1.0) * np.clip((1.0 - u01) / 0.028, 0.0, 1.0)
+
+                        # Paint interior with genuine layered gouache brushwork (house flat & sweep brushes!)
+                        p_lit  = np.array([0.946, 0.932, 0.892], dtype=np.float32)
+                        p_mid  = np.array([0.875, 0.878, 0.896], dtype=np.float32)
+                        p_cup  = np.array([0.705, 0.750, 0.862], dtype=np.float32)
+                        p_base = np.array([0.885, 0.848, 0.742], dtype=np.float32)
+                        cg = np.clip(0.50 + 0.54 * v_c - 0.12 * u_r, 0.0, 1.0)[..., None]
+                        bt = (np.clip(1.0 - u01 / 0.26, 0.0, 1.0) ** 1.6 * 0.34)[..., None]
+                        pet_buf = (p_cup * (1.0 - cg) + p_lit * cg).astype(np.float32)
+                        pet_buf = (pet_buf * (1.0 - bt) + p_base * bt).astype(np.float32)
+
+                        # Overlay 7 real directional dry-brush gouache strokes following the petal curvature!
+                        def _pt_local(u_loc, v_loc):
+                            vx_l = u_loc * L_mp
+                            vy_l = (v_loc + 0.34 * (u_loc * u_loc - 0.34) + 0.06 * u_loc) * W_mp
+                            return (fx - px0) + vx_l * ca_m - vy_l * sa_m, (fy - py0) + vx_l * sa_m + vy_l * ca_m
+
+                        for si_p, (ua, va, ub, vb, sg_m, hw_m, col_s, alp_s, use_fl_p) in enumerate([
+                            (-0.92,  0.18,  0.86,  0.32,  14.0, 24.0, p_lit,  0.72, True),
+                            (-0.85, -0.26,  0.88, -0.22,  12.0, 22.0, p_cup,  0.66, True),
+                            (-0.78,  0.00,  0.90,  0.04,  10.0, 18.0, p_mid,  0.54, True),
+                            (-0.62,  0.34,  0.82,  0.46,  10.0, 11.0, p_lit,  0.78, False),
+                            (-0.55, -0.34,  0.78, -0.36,   9.0, 10.0, p_cup,  0.62, False),
+                            (-0.92, -0.05, -0.20,  0.05,   5.0, 14.0, p_base, 0.50, False),
+                            (-0.40,  0.10,  0.75,  0.16,   8.0,  7.5, p_lit,  0.64, False),
+                        ]):
+                            sx0_p, sy0_p = _pt_local(ua, va)
+                            sx1_p, sy1_p = _pt_local(ub, vb)
+                            b_idx = (si_p + b_state) % len(flat_brushes)
+                            bt_p = flat_brushes[b_idx] if use_fl_p else sweep_brushes[b_idx]
+                            vt_p = (flat_vals[b_idx] if flat_vals is not None else None) if use_fl_p else (sweep_vals[b_idx] if sweep_vals is not None else None)
+                            draw_curved_stroke(pet_buf, sx0_p, sy0_p, sx1_p, sy1_p, sg_m, hw_m, bt_p, col_s, None, alp_s,
+                                               val_mod_tex=vt_p, val_strength=0.075)
+
+                        pet_buf = np.clip(pet_buf * (1.0 + 0.055 * paper_pt[..., None]), 0.06, 0.95)
+                        dst_p = canvas[py0:py1, px0:px1]
+                        dst_p[:] = dst_p * (1.0 - a_p[..., None]) + pet_buf * a_p[..., None]
+                    continue
+
                 v_t = pet_vars[bi] if pet_vars is not None else None
-                # Round S4d: Organic near-to-far size & slenderness variety per petal (matching static_05 graceful arcs!)
+                # Round S4d/S9: Organic near-to-far size & slenderness variety per petal (ZERO trails on flowers!)
                 p_rng = np.random.default_rng(fid_h * 31 + 7)
                 p_len_mul = float(p_rng.uniform(1.18, 2.05))
                 p_wid_mul = float(p_rng.uniform(0.62, 0.96))
-                p_sz_jit = float(p_rng.uniform(0.76, 1.38)) if (shot == "F5" and not is_mac) else 1.0
+                p_sz_jit = float(p_rng.uniform(0.76, 1.38)) if (shot in ("F5", "F6") and not is_mac) else 1.0
                 rx_p = rad_px * p_len_mul * p_sz_jit
                 ry_p = rad_px * p_wid_mul * p_sz_jit
                 ang_p = fl["rot_rad"]
-                if shot == "F6" and still_w >= 0.45 and vel_px > 2.2 and not is_mac:
-                    rx_p = min(rad_px * 1.65, rx_p + vel_px * 0.18 * still_w)
-                    ang_p = math.atan2(-dvy, -dvx)
                 draw_stamp(canvas, fx, fy, rx_p, ry_p, ang_p,
                            brushes["petal"][bi], pet_col,
                            edge_tex=None, col_edge=pet_shad, alpha_scale=0.98,
                            val_tex=v_t, val_strength=(0.24 if is_mac else 0.08))
 
-    # Item 2: Draw F5a behind_grass drops/petals BEFORE upward framing grass so they visibly emerge from behind dark grass!
+    # Item 2: Draw F5a/F5d behind_grass drops/petals BEFORE upward framing grass so they visibly emerge from behind dark grass!
     behind_fl = [fl for fl in all_floaters if fl.get("behind_grass", False)]
     front_fl = [fl for fl in all_floaters if not fl.get("behind_grass", False)]
     _draw_floater_list(behind_fl)
@@ -3576,6 +3810,7 @@ def render_painterly_frame(cache_npz_path, anchors, brushes, params=None,
             canvas, W, H, sky, brushes, int(info.get("content_f12", frame_idx)), shot,
             roll_deg=f2_roll_deg, cam_field=m_prof, abstraction=eff_abstraction,
             b_state=b_state, b_pos_px=b_pos_px, sample_bilinear_fn=_sample_bilinear,
+            shallow_rim=(info.get("special_mode") == "f5_sky_tail"),
         )
 
     _draw_floater_list(front_fl)

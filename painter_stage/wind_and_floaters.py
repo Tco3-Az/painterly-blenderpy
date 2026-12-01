@@ -135,107 +135,198 @@ def _generate_f5_floaters_base():
     return items
 
 
+def _f6_cam_pitch_rad(lf_float: float) -> float:
+    """Exact 05-06a camera pitch curve matching timeline_24fps.py (4 deg -> 60 deg over 115f)."""
+    n_tot = 115.0
+    n_ramp = 6.0
+    v_c = 56.0 / (n_tot - 0.5 * n_ramp)
+    lf_c = max(0.0, min(n_tot, float(lf_float)))
+    if lf_c <= n_ramp:
+        p_deg = 4.0 + 0.5 * (v_c / n_ramp) * (lf_c * lf_c)
+    else:
+        p_deg = 4.0 + 0.5 * v_c * n_ramp + v_c * (lf_c - n_ramp)
+    return math.radians(min(60.0, p_deg))
+
+
+def _eval_f6_alpha(it: dict, age: float) -> float:
+    """Non-linear upward elevation angle with gentle capped breeze lift + organic buoyancy hesitate/lift breathing."""
+    a = max(0.0, float(age))
+    # Gentle capped lift (NEVER quadratic rocket explosion!) + smooth buoyancy pulse (d/dt strictly positive!)
+    base = it["alpha_0"] + it["k_rad"] * a + it["swell_k"] * a * min(a, 3.0)
+    flut = it["amp_el"] * (math.sin(it["w_el"] * a + it["ph_el"]) - math.sin(it["ph_el"]))
+    return base + flut
+
+
+def _eval_f6_px(it: dict, age: float) -> float:
+    """Non-linear lateral S-curve wind sway + organic cross-drift anchored at t_ref composition."""
+    a = max(0.0, float(age))
+    a_ref = float(it["age_ref"])
+    dt_ref = a - a_ref
+    s_now = (
+        it["drift_x"] * dt_ref
+        + it["amp_x1"] * (math.sin(it["w_x1"] * a + it["ph_x1"]) - math.sin(it["w_x1"] * a_ref + it["ph_x1"]))
+        + it["amp_x2"] * (math.cos(it["w_x2"] * a + it["ph_x2"]) - math.cos(it["w_x2"] * a_ref + it["ph_x2"]))
+    )
+    return float(it["px_ref"]) + s_now
+
+
 def _generate_f6_floaters_base():
-    """Item 2 & Section 3A (chorus1_revision_03.md):
-    NON-LOOPING, grass-born, F5->F6 continuous 3D blue ink drop simulation!
-      - Every drop starts at REAL meadow grass height (z_grass = terrain_height(px, py) + 0.03) and rises ONCE
-        via analytical constant-angular-rate buoyancy:
-            alpha(t) = alpha_0 + k_rad * (t - t_birth)
-            z(t)     = z_cam   + d_eff * tan(alpha(t))
-        NO modulo % z_span! Once alpha(t) > 85 deg (well above top screen edge), the drop has exited forever!
-      - Wave 1 (t_birth < 0): CONTINUATION from F5 Beats 8-16! Already airborne on F6a Frame 0 (f24=532)!
-      - Wave 2 (t_birth ~ 0.1..1.8s): Sprout tiny at visible meadow grass tips and rise into mid-F6a!
-      - Wave 3 (t_birth ~ 1.6..3.6s): Enter cleanly across bottom screen edge and arrive at Anchor 6 (+60 deg)
-        in airy wide-spread asymmetric clusters with clear night-sky gaps & >= 6x near-to-far diameter ratio!
+    """Round S9d (Director: 8fps, non-linear organic sway, 5x varied speeds, gentle non-explosive rise!):
+      - Wide 5x speed variety across drops: lazy hovering lingerers (~35 px/s), gentle buoyant drifters,
+        and brisker playful risers (~150 px/s) mingling organically in the same sky!
+      - Non-linear lateral S-curve wind sway + individual diagonal breeze drift + vertical buoyancy breathing!
+      - Gentle capped lift (ZERO late-shot rocket acceleration!) and ZERO anti_08_starfield distant dot cone!
     """
-    rng = np.random.default_rng(66032029)
+    rng = np.random.default_rng(66032049)
     cam_pos = np.array([0.60, 0.90, float(tm.terrain_height(0.60, 0.90)) + 0.34], dtype=np.float64)
-    t_freeze = 115.0 / 24.0  # 4.79167s exact final F6a frame (f24=647)
+    t_freeze = 114.0 / 24.0  # exact last 8fps sheet of 05-06a (lf=114..115 -> 100% seamless freeze on 05-06e!)
+    cam_rate = math.radians(12.0)  # ~0.20944 rad/s camera tilt rate
 
     items = []
     fid = 950000
 
-    def add_cluster(dx_c, d_south, sx, sy, cnt, r_min, r_max, t_ref, el_at_ref_deg, k_min, k_max, el_spread_deg=7.5):
+    # Clean ink brushes (avoiding ink_alpha[1]/[3] corner splatter flecks!)
+    clean_ink_brushes = [0, 2, 4, 5, 6, 7, 8, 9]
+
+    def _solve_birth_age(it_tmp, el_tgt):
+        lo, hi = 0.0, 28.0
+        for _ in range(22):
+            mid = 0.5 * (lo + hi)
+            if _eval_f6_alpha(it_tmp, mid) < el_tgt:
+                lo = mid
+            else:
+                hi = mid
+        return 0.5 * (lo + hi)
+
+    def add_cluster(dx_c, d_south, sx, sy, cnt, r_min, r_max, t_ref, el_at_ref_deg,
+                    el_spread_deg=7.5, kind="ink"):
         nonlocal fid
         for _ in range(cnt):
-            px = cam_pos[0] + dx_c + float(rng.normal(0.0, sx))
+            px_ref = cam_pos[0] + dx_c + float(rng.normal(0.0, sx))
             py = cam_pos[1] - d_south + float(rng.normal(0.0, sy))
-            d_eff = max(1.35, cam_pos[1] - py)
-            z_grass = float(tm.terrain_height(px, py)) + 0.03
+            d_eff = max(1.55, cam_pos[1] - py)
+            z_grass = float(tm.terrain_height(px_ref, py)) + 0.04
             alpha_0 = math.atan2(z_grass - cam_pos[2], d_eff)
-            k_rad = float(rng.uniform(k_min, k_max))
+
+            # 3-tier organic 4.5x speed spread per individual drop ("应该稍微乱一点", zero uniform elevator!)
+            if kind == "petal":
+                v_net = float(rng.uniform(0.030, 0.072))
+            else:
+                tier = float(rng.random())
+                if tier < 0.36:
+                    v_net = float(rng.uniform(0.022, 0.044))   # slow dreamy hovering lingerers (~28-55 px/s)
+                elif tier < 0.78:
+                    v_net = float(rng.uniform(0.048, 0.082))   # gentle buoyant mid-speed drifters (~60-100 px/s)
+                else:
+                    v_net = float(rng.uniform(0.088, 0.125))   # brisker playful rising drops (~110-155 px/s)
+
+            k_rad = cam_rate + v_net
+            # Subtle capped breeze swell (max ~+10-14% over full shot — ZERO late rocket explosion!)
+            swell_k = float(rng.uniform(0.0014, 0.0034))
+            # Non-linear vertical buoyancy pulse (hesitate & gently lift, guaranteed strictly upward!)
+            w_el = float(rng.uniform(1.15, 2.55))
+            ph_el = float(rng.uniform(0.0, 2.0 * math.pi))
+            amp_el = float(rng.uniform(0.32, 0.56)) * v_net / w_el
+
+            # Poetic organic lateral S-curve wind sway + gentle diagonal cross-drift (organic upward weave, never sideways!)
+            d_sc = d_eff / 3.0
+            drift_x = float(rng.uniform(-0.068, 0.078)) * d_sc
+            amp_x1 = float(rng.uniform(0.025, 0.072)) * d_sc
+            w_x1 = float(rng.uniform(0.85, 1.85))
+            ph_x1 = float(rng.uniform(0.0, 2.0 * math.pi))
+            amp_x2 = float(rng.uniform(0.008, 0.028)) * d_sc
+            w_x2 = float(rng.uniform(2.20, 3.80))
+            ph_x2 = float(rng.uniform(0.0, 2.0 * math.pi))
+
             el_tgt = math.radians(el_at_ref_deg + float(rng.normal(0.0, el_spread_deg)))
-            t_birth = t_ref - (el_tgt - alpha_0) / k_rad
+            it_tmp = {
+                "alpha_0": float(alpha_0), "k_rad": k_rad, "swell_k": swell_k,
+                "amp_el": amp_el, "w_el": w_el, "ph_el": ph_el,
+            }
+            age_ref = _solve_birth_age(it_tmp, el_tgt)
+            t_birth = t_ref - age_ref
+
             rad_m = float(rng.uniform(r_min, r_max))
+            bi = int(clean_ink_brushes[int(rng.integers(0, len(clean_ink_brushes)))]) if kind == "ink" else int(rng.integers(0, 10))
             items.append({
-                "id": fid, "group": 6, "kind": "ink",
-                "px": px, "py": py, "d_eff": d_eff,
+                "id": fid, "group": 6, "kind": kind,
+                "px_ref": float(px_ref), "py": float(py), "d_eff": float(d_eff),
                 "z_cam": float(cam_pos[2]),
-                "z_grass": z_grass,
+                "z_grass": float(z_grass),
                 "alpha_0": float(alpha_0),
-                "k_rad": k_rad,
+                "k_rad": float(k_rad),
+                "v_net": float(v_net),
+                "swell_k": float(swell_k),
+                "amp_el": float(amp_el), "w_el": float(w_el), "ph_el": float(ph_el),
+                "drift_x": float(drift_x),
+                "amp_x1": float(amp_x1), "w_x1": float(w_x1), "ph_x1": float(ph_x1),
+                "amp_x2": float(amp_x2), "w_x2": float(w_x2), "ph_x2": float(ph_x2),
+                "age_ref": float(age_ref),
                 "t_birth": float(t_birth),
                 "size_m": rad_m,
-                "brush_id": int(rng.integers(0, 10)),
+                "brush_id": bi,
                 "rot0": float(rng.uniform(0.0, 2.0 * math.pi)),
+                "rot_vel": float(rng.uniform(-1.1, 1.1)) if kind == "petal" else float(rng.uniform(-0.45, 0.45)),
             })
             fid += 1
 
-    # WAVE 1 (F5 -> F6 CONTINUATION!): ~32 drops already airborne on F6a Frame 0 (t_ref=0.0s, pitch=+4 deg)!
+    # WAVE 1 (F5 -> F6 CONTINUATION): ~16 loose organic drops already drifting upward on F6a Frame 0 (+4 deg)!
     wave1 = [
-        (-1.45, 2.3, 0.35, 0.22, 5, 0.032, 0.048,  6.0),
-        ( 1.55, 2.5, 0.38, 0.24, 5, 0.032, 0.048, 12.0),
-        (-2.60, 4.8, 0.55, 0.35, 6, 0.034, 0.050,  8.0),
-        ( 2.40, 5.2, 0.58, 0.36, 6, 0.034, 0.050, 16.0),
-        (-0.40, 6.8, 0.65, 0.42, 5, 0.034, 0.048, 14.0),
-        ( 3.80, 8.8, 0.80, 0.50, 4, 0.034, 0.046, 10.0),
-        (-3.60, 9.2, 0.80, 0.50, 4, 0.034, 0.046, 18.0),
+        (-1.45, 2.2, 0.44, 0.26, 3, 0.048, 0.080,  7.5),
+        ( 1.55, 2.4, 0.46, 0.28, 3, 0.048, 0.082, 13.5),
+        (-2.35, 3.9, 0.56, 0.34, 3, 0.054, 0.084, 10.0),
+        ( 2.25, 4.1, 0.58, 0.34, 3, 0.054, 0.084, 17.5),
+        (-0.20, 4.7, 0.58, 0.34, 2, 0.056, 0.080, 14.5),
+        ( 2.75, 5.0, 0.60, 0.36, 2, 0.056, 0.080, 12.0),
     ]
     for dx, ds, sx, sy, cnt, r0, r1, el0 in wave1:
-        add_cluster(dx, ds, sx, sy, cnt, r0, r1, t_ref=0.0, el_at_ref_deg=el0, k_min=0.315, k_max=0.360, el_spread_deg=6.0)
+        add_cluster(dx, ds, sx, sy, cnt, r0, r1, t_ref=0.0, el_at_ref_deg=el0, el_spread_deg=6.5)
 
-    # WAVE 2 (EARLY/MID F6a GRASS-BORN CLUSTERS): Sprout tiny at visible grass tips -> populate mid-F6a!
+    # WAVE 2 (EARLY/MID F6a GRASS-BORN DRIFTERS): ~16 organic varied-speed drifters weaving across mid-sky!
     wave2 = [
-        (-1.75, 2.2, 0.34, 0.22, 5, 0.038, 0.058, 22.0),
-        ( 1.85, 2.4, 0.36, 0.22, 5, 0.038, 0.058, 30.0),
-        (-2.90, 4.6, 0.55, 0.35, 6, 0.036, 0.054, 28.0),
-        ( 2.85, 5.0, 0.58, 0.36, 6, 0.036, 0.054, 36.0),
-        ( 0.35, 3.3, 0.40, 0.25, 5, 0.036, 0.052, 24.0),
-        (-4.30, 7.2, 0.72, 0.45, 6, 0.034, 0.048, 32.0),
-        ( 4.50, 7.6, 0.75, 0.46, 6, 0.034, 0.048, 25.0),
-        (-1.20, 10.5, 0.85, 0.55, 4, 0.030, 0.040, 34.0),
+        (-1.75, 2.0, 0.46, 0.26, 3, 0.054, 0.094, 24.0),
+        ( 1.85, 2.2, 0.48, 0.26, 3, 0.054, 0.094, 32.5),
+        (-2.55, 3.7, 0.58, 0.34, 2, 0.056, 0.086, 30.0),
+        ( 2.50, 4.0, 0.60, 0.36, 3, 0.056, 0.086, 38.0),
+        ( 0.30, 3.0, 0.48, 0.28, 2, 0.056, 0.084, 27.5),
+        (-3.15, 4.8, 0.62, 0.38, 2, 0.058, 0.084, 35.5),
+        ( 3.20, 4.9, 0.62, 0.38, 1, 0.058, 0.084, 29.5),
     ]
     for dx, ds, sx, sy, cnt, r0, r1, el_m in wave2:
-        add_cluster(dx, ds, sx, sy, cnt, r0, r1, t_ref=2.40, el_at_ref_deg=el_m, k_min=0.315, k_max=0.365, el_spread_deg=6.5)
+        add_cluster(dx, ds, sx, sy, cnt, r0, r1, t_ref=2.35, el_at_ref_deg=el_m, el_spread_deg=7.0)
 
-    # WAVE 3 (ANCHOR 6 / F6e FREEZE HERO CLUSTERS at t_freeze = 4.7917s, +60 deg -> ~88 airy clustered drops!):
+    # WAVE 3 (ANCHOR 6 / F6e FROZEN GRAND FINALE at t_freeze, +60 deg -> ~36 loose asymmetric watercolor blots!):
     wave3 = [
-        # NEAR HERO CLUSTERS (bold large drops ~22-35px diam, wide left/right asymmetric arcs!)
-        (-1.60, 2.1, 0.32, 0.19, 5, 0.048, 0.072, 54.0),
-        ( 1.75, 2.2, 0.34, 0.20, 6, 0.048, 0.074, 64.0),
-        (-0.45, 2.5, 0.28, 0.18, 4, 0.044, 0.066, 46.0),
-        ( 2.85, 2.9, 0.42, 0.24, 5, 0.046, 0.070, 56.0),
-        (-2.95, 3.1, 0.44, 0.26, 5, 0.046, 0.068, 63.0),
-        # MID CLUSTERS (clear empty night sky lanes between clusters!)
-        (-2.35, 5.0, 0.52, 0.35, 7, 0.036, 0.054, 67.0),
-        ( 2.65, 5.2, 0.56, 0.36, 7, 0.036, 0.054, 51.0),
-        ( 0.70, 6.2, 0.52, 0.36, 6, 0.034, 0.050, 68.0),
-        (-4.50, 6.6, 0.68, 0.42, 6, 0.036, 0.052, 58.0),
-        ( 4.80, 7.0, 0.72, 0.44, 6, 0.036, 0.052, 62.0),
-        # FAR LAYER (sparse crisp small drops ~4.4-6.0px diam -> ~8x ratio, ZERO Milky Way!)
-        (-4.60, 10.6, 0.85, 0.54, 5, 0.030, 0.038, 64.0),
-        ( 4.90, 11.2, 0.90, 0.56, 5, 0.030, 0.038, 57.0),
-        (-1.10, 11.8, 0.72, 0.48, 4, 0.028, 0.036, 70.0),
+        (-1.60, 1.95, 0.40, 0.24, 3, 0.070, 0.120, 52.0),
+        ( 1.65, 2.05, 0.42, 0.24, 3, 0.072, 0.122, 62.5),
+        ( 0.42, 2.35, 0.38, 0.22, 2, 0.062, 0.100, 47.5),
+        (-2.50, 2.65, 0.48, 0.28, 3, 0.064, 0.106, 65.5),
+        ( 2.55, 2.55, 0.48, 0.28, 3, 0.066, 0.108, 53.5),
+        (-1.90, 3.65, 0.54, 0.32, 4, 0.058, 0.092, 59.5),
+        ( 2.05, 3.85, 0.56, 0.32, 4, 0.058, 0.092, 68.5),
+        ( 1.10, 4.15, 0.54, 0.32, 3, 0.056, 0.086, 51.0),
+        (-3.20, 4.30, 0.60, 0.36, 3, 0.058, 0.090, 55.5),
+        ( 3.40, 4.55, 0.62, 0.36, 3, 0.058, 0.090, 60.5),
+        (-0.80, 4.85, 0.58, 0.34, 3, 0.060, 0.088, 67.0),
+        ( 0.55, 5.00, 0.58, 0.34, 2, 0.060, 0.086, 63.0),
     ]
     for dx, ds, sx, sy, cnt, r0, r1, el_f in wave3:
-        add_cluster(dx, ds, sx, sy, cnt, r0, r1, t_ref=t_freeze, el_at_ref_deg=el_f, k_min=0.310, k_max=0.355, el_spread_deg=5.0)
+        add_cluster(dx, ds, sx, sy, cnt, r0, r1, t_ref=t_freeze, el_at_ref_deg=el_f, el_spread_deg=6.4)
 
-    wave3b = [
-        (-2.20, 3.4, 0.40, 0.22, 4, 0.042, 0.060, 44.0),
-        ( 2.30, 3.8, 0.42, 0.24, 4, 0.042, 0.060, 45.0),
+    # WAVE 3P (8 SUSPENDED MOONLIT WHITE WILDFLOWER PETALS — ZERO TRAILS! Brief: "墨点和花瓣停在半空")
+    petal_specs = [
+        (-1.10, 2.35, 58.0, 0.052),
+        ( 1.15, 2.60, 66.5, 0.054),
+        (-0.22, 2.85, 50.5, 0.048),
+        ( 2.15, 3.15, 57.5, 0.052),
+        (-2.15, 3.45, 67.5, 0.052),
+        ( 0.25, 3.85, 61.5, 0.054),
+        (-1.35, 4.25, 70.5, 0.056),
+        ( 1.75, 4.40, 49.5, 0.054),
     ]
-    for dx, ds, sx, sy, cnt, r0, r1, el_f in wave3b:
-        add_cluster(dx, ds, sx, sy, cnt, r0, r1, t_ref=t_freeze, el_at_ref_deg=el_f, k_min=0.310, k_max=0.350, el_spread_deg=3.8)
+    for dx_p, ds_p, el_p, r_p in petal_specs:
+        add_cluster(dx_p, ds_p, 0.08, 0.06, 1, r_p, r_p * 1.14, t_ref=t_freeze,
+                    el_at_ref_deg=el_p, el_spread_deg=1.5, kind="petal")
 
     return items
 
@@ -253,12 +344,13 @@ def get_floaters_for_frame(frame_idx: int):
 
 def get_floaters_for_info_24(info: dict, cut_overrides=None):
     """24fps-native NON-LOOPING, grass-born floater generator (chorus1_revision_03.md Item 2 & Section 3A):
-      - F3a (05-03a): crisp white petal hovering cleanly above Amy's light collared shirt.
-      - F5a/b: staggered grass-emerging clusters filling the ENTIRE sky opening (with smooth 0.18->1.0 birth
-        growth over 6 frames @ 24fps and behind_grass flag so drops emerge from behind dark framing grass!).
-      - F6a: continuous F5->F6 transition + analytical non-looping grass-born rise (ZERO % wrap, ZERO mid-air
-        spawn/vanish, 100% strictly upward, <= 3x diam per 24fps frame!).
-      - F6b/c/e: macro ink drop, fingertip drop, and frozen +60 deg sky (with short upward dry-brush tails).
+      - F3a (05-03a): handled directly by scene_05_03a_meadow.py (unified 8fps).
+      - F5a (locked r04f): staggered grass-emerging clusters filling sky opening.
+      - F5b (05-05b): crisp macro floating white petal against deep-blue night sky.
+      - F5d (05-05d): wide-open midnight sky with a few rising cobalt ink drops pre-echoing 05-06a.
+      - F6a/e: continuous accelerating grass-born cobalt watercolor ink clusters + 8 crisp white petals
+        with consistent short wide upward gouache pigment tails (frozen cleanly on 05-06e).
+      - F6b/c: splatter-free solo macro ink drop & ink drop hovered above Amy's reaching fingertips.
     """
     global _F5_CACHE, _F6_CACHE
     import timeline_24fps as t24
@@ -295,21 +387,50 @@ def get_floaters_for_info_24(info: dict, cut_overrides=None):
             pose = t24.get_camera_pose_24(f24, cut_overrides=cut_overrides)
             f0, r0, u0 = -pose["R"][:, 2], pose["R"][:, 0], pose["R"][:, 1]
             df = (f24 - 516) / 2.0
-            p_curr = pose["pos"] + f0 * 0.16 + u0 * (-0.005 + 0.004 * df)
-            p_prev = pose["pos"] + f0 * 0.16 + u0 * (-0.005 + 0.004 * (df - 1.0))
+            p_curr = pose["pos"] + f0 * 0.16 + u0 * (-0.004 + 0.005 * df)
+            p_prev = pose["pos"] + f0 * 0.16 + u0 * (-0.004 + 0.005 * (df - 1.0))
             return [{
                 "id": 880002, "kind": "petal",
                 "pos_curr": p_curr, "pos_prev": p_prev,
                 "size_m": 0.036,
                 "brush_id": 4,
-                "rot_rad": -0.35 + 0.08 * df,
+                "rot_rad": -0.32 + 0.07 * df,
                 "is_macro": True,
                 "behind_grass": False,
             }]
-        if info["is_grey_placeholder"] or sm == "f5_sky_tail":
+        if info["is_grey_placeholder"]:
             return []
+        if sm == "f5_sky_tail":
+            # Round S9b (05-05d): Wide-open deep-blue sky with gentle rising cobalt ink drops & 2 petals bridging into 05-06a!
+            pose = t24.get_camera_pose_24(f24, cut_overrides=cut_overrides)
+            f0, r0, u0 = -pose["R"][:, 2], pose["R"][:, 0], pose["R"][:, 1]
+            dt5d = (int(info["content_f12"]) - 263) / 12.0
+            out5d = []
+            specs5d = [
+                (890101, "ink",   -0.28, -0.14, 1.85, 0.048, 0),
+                (890102, "ink",   -0.21, -0.02, 2.20, 0.042, 2),
+                (890103, "ink",   -0.34, +0.12, 2.70, 0.036, 4),
+                (890104, "ink",   +0.26, -0.10, 1.75, 0.052, 5),
+                (890105, "ink",   +0.18, +0.06, 2.15, 0.044, 6),
+                (890106, "ink",   +0.35, +0.16, 2.55, 0.038, 7),
+                (890107, "ink",   -0.05, +0.20, 2.95, 0.034, 8),
+                (890108, "ink",   +0.08, -0.24, 2.40, 0.040, 9),
+                (890109, "ink",   -0.14, +0.08, 3.10, 0.032, 0),
+                (890110, "petal", -0.10, -0.08, 2.10, 0.046, 3),
+                (890111, "petal", +0.22, +0.14, 2.45, 0.042, 7),
+            ]
+            for fid5, k5, ux, uy, d_fwd, sz, bi in specs5d:
+                p_c = pose["pos"] + f0 * d_fwd + r0 * (ux * d_fwd) + u0 * ((uy + 0.14 * dt5d) * d_fwd)
+                p_p = pose["pos"] + f0 * d_fwd + r0 * (ux * d_fwd) + u0 * ((uy + 0.14 * (dt5d - 1.0 / 12.0)) * d_fwd)
+                out5d.append({
+                    "id": fid5, "kind": k5,
+                    "pos_curr": p_c, "pos_prev": p_p,
+                    "size_m": sz, "brush_id": bi, "rot_rad": (0.45 * bi + 0.3 * dt5d),
+                    "is_macro": False, "behind_grass": True,
+                })
+            return out5d
 
-        # Strictly use 12fps content beat for F5a so particles update cleanly on 2s!
+        # Strictly use 12fps content beat for F5a so particles update cleanly on 2s (LOCKED r04f — DO NOT ALTER!)
         b_12 = ((int(info["content_f12"]) - 177) / 12.0) / t24.BEAT_SEC
         if b_12 < 6.00:
             return []
@@ -325,7 +446,6 @@ def get_floaters_for_info_24(info: dict, cut_overrides=None):
             if elap <= 0.0:
                 return 0.0
             if elap < grow_sec:
-                # Smooth velocity ramp 0.30 -> 1.0 during birth growth!
                 u = elap / grow_sec
                 return elap * (0.30 + 0.35 * u)
             return grow_sec * 0.65 + (elap - grow_sec)
@@ -334,7 +454,6 @@ def get_floaters_for_info_24(info: dict, cut_overrides=None):
             elapsed_s = (b_12 - it["t_start_beat"]) * t24.BEAT_SEC
             if elapsed_s < 0.0:
                 continue
-            # Smooth birth scale: starts tiny (0.24x) right behind grass, grows to 1.0x over 3 content steps!
             g_scale = 0.24 + 0.76 * float(np.clip(elapsed_s / grow_sec, 0.0, 1.0))
             p_curr = it["p0"] + it["vel"] * _f5_disp_t(elapsed_s)
             p_prev = it["p0"] + it["vel"] * _f5_disp_t(max(0.0, elapsed_s - dt))
@@ -355,26 +474,28 @@ def get_floaters_for_info_24(info: dict, cut_overrides=None):
         if sm == "f6_ink_macro":
             pose = t24.get_camera_pose_24(f24, cut_overrides=cut_overrides)
             f0, r0, u0 = -pose["R"][:, 2], pose["R"][:, 0], pose["R"][:, 1]
-            p_c = pose["pos"] + f0 * 0.22 + r0 * 0.005
+            p_c = pose["pos"] + f0 * 0.22 + r0 * 0.004
             return [{
                 "id": 990001, "kind": "ink",
                 "pos_curr": p_c, "pos_prev": p_c - u0 * 0.002,
-                "size_m": 0.022,
-                "brush_id": 1,
-                "rot_rad": 0.25,
+                "size_m": 0.024,
+                "brush_id": 0,  # clean splatter-free watercolor drop!
+                "rot_rad": 0.18,
                 "is_macro": True,
                 "behind_grass": False,
             }]
         if sm == "f6_tip_macro":
+            # Round S9b: Hovering cobalt watercolor ink drop floating cleanly above-left (~560, ~235) of Amy's reaching fingertips!
             p6c = t24.get_camera_pose_24(654, cut_overrides=cut_overrides)
             f6c, r6c, u6c = -p6c["R"][:, 2], p6c["R"][:, 0], p6c["R"][:, 1]
-            p_c = p6c["pos"] + f6c * 0.40 - r6c * 0.015 - u6c * 0.008
+            df6c = (int(info["content_f12"]) - 327) / 12.0
+            p_c = p6c["pos"] + f6c * 0.48 - r6c * 0.017 + u6c * (0.025 + 0.004 * df6c)
             return [{
                 "id": 990002, "kind": "ink",
-                "pos_curr": p_c, "pos_prev": p_c,
-                "size_m": 0.009,
-                "brush_id": 3,
-                "rot_rad": 0.18,
+                "pos_curr": p_c, "pos_prev": p_c - u6c * 0.003,
+                "size_m": 0.017,
+                "brush_id": 2,  # clean splatter-free cobalt watercolor drop!
+                "rot_rad": 0.22,
                 "is_macro": True,
                 "behind_grass": False,
             }]
@@ -383,44 +504,68 @@ def get_floaters_for_info_24(info: dict, cut_overrides=None):
             _F6_CACHE = _generate_f6_floaters_base()
 
         if sm == "f6_freeze":
-            t_curr = 115.0 / 24.0
-            dt_tail = 1.0 / 12.0  # crisp short upward dry-brush tail preserved on frozen +60 deg frame!
+            lf_curr = 115
+            step_lf = 114
+            vel_boost = 1.0
         else:
-            t_curr = float(info["local_f24"]) / 24.0
-            dt_tail = 1.0 / 24.0
+            lf_curr = int(info["local_f24"])
+            # Crisp hand-drawn 8fps (on 3s) particle cadence while camera tilts smoothly at 24fps!
+            step_lf = (lf_curr // 3) * 3
+            u_prog = float(np.clip(step_lf / 114.0, 0.0, 1.0))
+            vel_boost = 0.72 + 0.28 * u_prog
 
-        t_prev = t_curr - dt_tail
-        grow_sec = 0.25  # 6 frames @ 24fps (3 content steps): tiny at grass tips -> full size!
-        max_el_rad = math.radians(85.0)  # well above top edge of +60 deg camera (top ray = +86.5 deg -> safely off-screen!)
+        t_step = float(step_lf) / 24.0
+        dt_8fps = 3.0 / 24.0  # 0.125s = exact 1 step @ 8fps
+        pitch_lf_deg = math.degrees(_f6_cam_pitch_rad(float(lf_curr)))
+        pitch_step_deg = math.degrees(_f6_cam_pitch_rad(float(step_lf)))
+        pitch_prev_deg = math.degrees(_f6_cam_pitch_rad(float(max(0, step_lf - 3)))) if step_lf >= 3 else (pitch_step_deg - 1.5)
+
+        R_lf = tm.yaw_pitch_roll_matrix(-90.0, pitch_lf_deg, 0.0)
+        R_step = tm.yaw_pitch_roll_matrix(-90.0, pitch_step_deg, 0.0)
+        R_prev = tm.yaw_pitch_roll_matrix(-90.0, pitch_prev_deg, 0.0)
+        # Exact rigid camera-frame transfer: projects 100.000% identically across all 3 sub-frames of each 8fps hold!
+        M_curr = R_lf @ R_step.T
+        M_prev = R_lf @ R_prev.T
+        cam_p = np.array([0.60, 0.90, float(tm.terrain_height(0.60, 0.90)) + 0.34], dtype=np.float64)
+
+        grow_sec = 0.32  # smooth tiny->full meadow emergence
+        max_el_rad = math.radians(84.5)
 
         out = []
         for it in _F6_CACHE:
-            age_curr = t_curr - it["t_birth"]
-            if age_curr < 0.0:
+            age_step = t_step - it["t_birth"]
+            if age_step < 0.0:
                 continue
-            alpha_curr = it["alpha_0"] + it["k_rad"] * age_curr
-            if alpha_curr >= max_el_rad:
-                # Permanently exited past top of sky — NEVER wraps or loops back!
+            alpha_step = _eval_f6_alpha(it, age_step)
+            if alpha_step >= max_el_rad:
                 continue
-            age_prev = max(0.0, t_prev - it["t_birth"])
-            alpha_prev = it["alpha_0"] + it["k_rad"] * age_prev
 
-            z_curr = it["z_cam"] + it["d_eff"] * math.tan(alpha_curr)
+            age_prev = max(0.0, age_step - dt_8fps)
+            alpha_prev = _eval_f6_alpha(it, age_prev)
+            d_rel = max(0.0018, (alpha_step - math.radians(pitch_step_deg)) - (alpha_prev - math.radians(pitch_prev_deg)))
+
+            px_step = _eval_f6_px(it, age_step)
+            px_prev = _eval_f6_px(it, age_prev)
+            z_step = it["z_cam"] + it["d_eff"] * math.tan(alpha_step)
             z_prev = it["z_cam"] + it["d_eff"] * math.tan(min(alpha_prev, max_el_rad - 1e-3))
 
-            # Smooth birth scale: starts tiny (0.18x) right on grass tips, grows to full size over 0.25s (6 frames)!
-            g_scale = 0.18 + 0.82 * float(np.clip(age_curr / grow_sec, 0.0, 1.0))
+            p_step_w = np.array([px_step, it["py"], z_step], dtype=np.float64)
+            p_prev_w = np.array([px_prev, it["py"], z_prev], dtype=np.float64)
+            pos_curr = cam_p + M_curr @ (p_step_w - cam_p)
+            pos_prev = cam_p + M_prev @ (p_prev_w - cam_p)
 
+            g_scale = 0.22 + 0.78 * float(np.clip(age_step / grow_sec, 0.0, 1.0))
+            spd_norm = float(np.clip((d_rel / dt_8fps) / 0.115, 0.16, 1.25))
             out.append({
-                "id": it["id"], "kind": "ink",
-                "pos_curr": np.array([it["px"], it["py"], z_curr], dtype=np.float64),
-                "pos_prev": np.array([it["px"], it["py"], z_prev], dtype=np.float64),
+                "id": it["id"], "kind": it["kind"],
+                "pos_curr": pos_curr,
+                "pos_prev": pos_prev,
                 "size_m": it["size_m"] * g_scale,
                 "brush_id": it["brush_id"],
-                "rot_rad": it["rot0"],
+                "rot_rad": it["rot0"] + float(it.get("rot_vel", 0.0)) * age_step,
                 "is_macro": False,
                 "behind_grass": False,
-                "vel_boost": 1.0,
+                "vel_boost": vel_boost * spd_norm,
             })
         return out
 

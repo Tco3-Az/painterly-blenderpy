@@ -102,7 +102,7 @@ def _draw_tapered_blade(canvas, x0, y0, x1, y1, sag_px, hw_root, hw_tip, brush_t
 
 def draw_upward_framing_grass(canvas, W, H, sky, brushes, frame_idx, shot,
                               roll_deg=0.0, cam_field=None, abstraction=0.0,
-                              b_state=0, b_pos_px=1.0, sample_bilinear_fn=None):
+                              b_state=0, b_pos_px=1.0, sample_bilinear_fn=None, shallow_rim=False):
     """Round S4f: Authentic 100% OPAQUE sculpted meadow-grass tuft framing matching static_04 & static_05!
       - Continuous horseshoe angular perimeter (upper-right -> bottom -> upper-left; ZERO diagonal corner gaps,
         ZERO top-center hanging palm bangs, ZERO square blunt fence planks, ZERO soft blurry faded tips!)
@@ -149,8 +149,16 @@ def draw_upward_framing_grass(canvas, W, H, sky, brushes, frame_idx, shot,
     if shot == "F2":
         ocx, ocy = 0.50 * W, 0.49 * H
         base_rx, base_ry = 0.455 * H, 0.455 * H
+    elif shallow_rim:
+        # Round S9d (05-05d): Delicate low dark grass rim along bottom/outer edges (~92% wide-open deep-blue sky!)
+        ocx, ocy = 0.500 * W, 0.560 * H
+        base_rx, base_ry = 0.605 * W, 0.650 * H
+    elif shot == "F5":
+        # Round S9d (Director: subjective grass on 05-05a was too tall -> lower to airy static_05 proportion!)
+        ocx, ocy = 0.500 * W, 0.510 * H
+        base_rx, base_ry = 0.515 * W, 0.545 * H
     else:
-        # Generous ~74% open zenith sky window matching static_04 / static_05 (bottom grass sits cleanly at y~66-76% H!)
+        # Director-LOCKED 05-04b (F4): untouched bit-exact!
         ocx, ocy = 0.500 * W, 0.435 * H
         base_rx, base_ry = 0.455 * W, 0.455 * H
 
@@ -194,9 +202,16 @@ def draw_upward_framing_grass(canvas, W, H, sky, brushes, frame_idx, shot,
         d_root = t_rect + margin_frac * W
         return ocx + cos_t * d_root, ocy + sin_t * d_root
 
-    # Continuous horseshoe angular arc on F5/F4b: theta in [-26 deg, +206 deg] (in screen coords where +Y is DOWN!)
-    th_start = 0.0 if shot == "F2" else math.radians(-26.0)
-    th_span = (2.0 * math.pi) if shot == "F2" else math.radians(232.0)
+    # Continuous horseshoe angular arc (in screen coords where +Y is DOWN!):
+    # Keep upper corners airy on F5 / 05-05d while leaving locked F4 (05-04b) 100% bit-exact!
+    if shot == "F2":
+        th_start, th_span = 0.0, 2.0 * math.pi
+    elif shallow_rim:
+        th_start, th_span = math.radians(-6.0), math.radians(192.0)
+    elif shot == "F5":
+        th_start, th_span = math.radians(-16.0), math.radians(212.0)
+    else:
+        th_start, th_span = math.radians(-26.0), math.radians(232.0)
 
     layer_specs = [
         # (name, n_clumps, n_sub, hw_r_f, hw_t_f, reach_m, body_col, rim_col, flex, sag_lo, sag_hi)
