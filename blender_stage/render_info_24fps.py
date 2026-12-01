@@ -28,11 +28,14 @@ def main():
     ap.add_argument("--frames", default="", help="Optional comma-separated explicit f24 list")
     ap.add_argument("--out-dir", default=os.path.join(ROOT, "blender_stage", "cache_24"))
     ap.add_argument("--cut-overrides", default="{}", help="JSON dict of cut_overrides")
+    ap.add_argument("--width", type=int, default=1280)
+    ap.add_argument("--height", type=int, default=720)
+    ap.add_argument("--skip-pure-2d", action="store_true", help="Skip pure-2D shots 05-01a/b & 05-02 (no Blender cache needed)")
     ap.add_argument("--overwrite", action="store_true")
     args = ap.parse_args(argv)
 
     ov = json.loads(args.cut_overrides)
-    W, H = 1280, 720
+    W, H = int(args.width), int(args.height)
     scene = bpy.context.scene
     scene.render.engine = 'CYCLES'
     scene.cycles.device = 'CPU'
@@ -67,13 +70,16 @@ def main():
         frame_list = list(range(args.start, min(args.end, t24.TOTAL_FRAMES_24)))
 
     # Keep only unique render frames (moving cams on 1s, static cams on even 2s; skip grey & freeze!)
-    # Exception: always ensure freeze reference frame 647 is cached when in range
     jobs = []
     for f24 in frame_list:
         if not t24.is_unique_render_frame_24(f24, cut_overrides=ov):
             continue
         info = t24.get_shot_info_24(f24, cut_overrides=ov)
         if info["is_grey_placeholder"] or info.get("freeze_ref_f24") is not None:
+            continue
+        if args.skip_pure_2d and info["shot_id"] in ("05-01a", "05-01b", "05-02"):
+            continue
+        if args.skip_pure_2d and info["shot_id"] == "05-03a" and f24 > 132:
             continue
         out_npz = os.path.join(args.out_dir, f"f24_{f24:04d}.npz")
         if os.path.exists(out_npz) and not args.overwrite:

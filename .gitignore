@@ -1,6 +1,7 @@
 # Heavy per-frame regenerable render caches & intermediate frame dumps (>3 GB total; 100% reproducible from world.blend + code)
 blender_stage/cache/
 blender_stage/cache_24/
+blender_stage/cache_24_1080/
 blender_stage/cache_24_alt/
 blender_stage/world.blend1
 blender_stage/greymodel_frames/
@@ -14,6 +15,8 @@ best/final_video_rev02/
 best/final_video_rev03/
 best/final_video_rev04/
 best/final_video_selfiter/
+best/final_video_selfiter_1080p/
+best/*_lossless.*
 best/rev03_cut_candidates/*_raw/
 best/rev03_cut_candidates/*_sbs_frames/
 best/rev03_cut_candidates/*.wav

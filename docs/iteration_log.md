@@ -488,6 +488,24 @@
   - **像素级锁定回归校验**：横跨全部 5 批次共 **12 个关键检查帧**（`f0020, 0078, 0108, 0138, 0164, 0224, 0352, 0504, 0534, 0648, 0656, 0676`）实测 **`max_abs_diff = 0`（100% 比特级一致）**；
   - **对比图集与后续文档**：生成全 17 镜总览图 `comparisons/selfiter_final/all_17_shots_master_sheet.png` 与 `static_01..05` 参考对比图 `comparisons/selfiter_final/ref_vs_final_comparison.png`，完整归档待决与音轨合流方案于 `docs/proposals.md`。
 
+---
+
+### Phase F：原生 `1920×1080` 全分辨率重渲与双母带交付（无损 RGB 归档 + GitHub 蓝光级母带）
+- **分辨率无关改造与 720p 零回归锁定（`s = H / 720.0`，零放大插值）**：
+  - 全面改造全部 5 个手绘渲染模块（`yuasa_opening.py`、`yuasa_rolling_sky.py`、`scene_05_03a_meadow.py`、`upward_grass_and_props.py`、`stroke_engine.py`）与 `blender_stage/render_info_24fps.py`（新增 `--width`/`--height`/`--skip-pure-2d`）：所有笔宽、轮廓线、高斯模糊半径、接触影偏移、冷压水彩纸纹物理尺度（720p 基础八度双线性重采样保持物理纹理一致）及 `05-06c` 指尖钴蓝辉光均随 `s = H / 720.0` 精确缩放，且纯 2D 与灰占位镜头原生直出 `(1920, 1080)`。
+  - **720p 比特级零回归校验**：横跨全部 14 组代表镜检查帧（`f24 = 20, 44, 78, 108, 138, 164, 224, 352, 504, 516, 534, 648, 656, 676`）实测 **`OVERALL_720P_MAX_ABS_DIFF = 0`**（`warnings = 0`），确保 Phase E 已锁定 720p 母带 100% 比特级无损保留。
+- **全片原生 `1920×1080` 缓存烘焙与手绘渲染**：
+  - 完整烘焙原生 `1920×1080` 3D 缓存（`blender_stage/cache_24_1080/`，397/397 所需帧全部实核形状 `(1080, 1920)`，零缺失）；
+  - 全片 **457/457 唯一原画帧**原生绘制于 `1920×1080`（全 17 镜均经原生 1080p 目视抽检，全量 **`color_warnings = 0`**），精确展开为 708 帧 @ 24.000 fps（`29.500s`）纯硬切时间线。
+- **双母带封装与交付（应对 GitHub 100 MB 单文件硬限制）**：
+  1. **母带 A（数学无损 RGB 归档母带 → Google Drive）**：
+     - 文件：`chorus1_meadow_selfiter_1920x1080_24fps_lossless.mkv`（`H.264 High 4:4:4 Predictive / libx264rgb -crf 0 / pix_fmt=gbrp / 1920×1080 / 24.000 fps / 708 帧 / 29.500s / 1,280,334,053 字节 = 1221.02 MiB / 347.21 Mbps`）；
+     - 比特级无损解码校验：5 个跨段抽样帧（`0, 108, 224, 504, 676`）解码还原与原 PNG 对比全部 **`max_abs_diff = 0`**；
+     - 已上传至 Google Drive 目录 `Elma_Chorus1_1080p_Masters`（Folder ID `1Rjxuy0EaZwwK5-McKVNbs3WW-UztL4oB`），File ID `1z-q7VJCiJbUQw21SuN4ScFx6QPkIlBbO`，远端核对字节数与本地完全一致（`1,280,334,053` 字节）。
+  2. **母带 B（蓝光级高码率 1080p 母带 → GitHub `origin/main`）**：
+     - 文件：`best/chorus1_meadow_selfiter_1920x1080_24fps.mp4`（由无损 RGB MKV 直出，`libx264 -preset slow` 2-pass VBR `24 Mbps` / `High` / `yuv420p` / `Rec.709 (bt709, tv)` / `+faststart` / `1920×1080` / `24.000 fps` / `708 帧` / `29.500s` / **`83.74 MiB` (`87.81 MB`, `87,810,235` 字节，严格 `< 95 MB`)**，平均码率 `23.81 Mbps`）；
+     - 实测 5 抽样帧解码 PSNR **`35.32 – 41.50 dB`**，无色偏，已连同 1080p 渲染管线代码一并推送至 `origin/main`。
+
 
 
 

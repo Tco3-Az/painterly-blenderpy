@@ -76,7 +76,7 @@ def _unified_palette(sky):
     return p
 
 
-def _get_05_01b_cam_dynamics(draw_idx, u_shot):
+def _get_05_01b_cam_dynamics(draw_idx, u_shot, H=720.0):
     """3-Act Masterpiece Camera Dynamics for 05-01b (22 sheets @ 12fps, unbroken handoff from 05-01a, ZERO braking!):
       - Act I  (u=0.00..0.30): Enters LOW (horizon 49% H, catching 05-01a's 50% H grass surge!), crisp sunlit skim.
       - Act II (u=0.30..0.68): Unmistakable speed ramp + rolling valley dip & hillcrest breath (horizon dips 46% -> 48% -> 39%).
@@ -103,7 +103,7 @@ def _get_05_01b_cam_dynamics(draw_idx, u_shot):
     # Whole-frame aerodynamic skim buoyancy (builds naturally as speed climbs in Act II -> Act III!)
     rng_t = np.random.default_rng(90400 + draw_idx * 7907)
     turb_amp = 0.004 + 0.009 * (u ** 1.35)
-    cam_turb_y = float(rng_t.uniform(-turb_amp, turb_amp)) * 720.0
+    cam_turb_y = float(rng_t.uniform(-turb_amp, turb_amp)) * float(H)
     turb_tilt = float(rng_t.uniform(-0.006, 0.006)) * (0.5 + 0.9 * u)
 
     # Dynamic sweeping hillside slope (slight wind-carving bank early -> intensifying low skim -> clean cut!)
@@ -124,6 +124,7 @@ def _paint_unified_sky_and_clouds(canvas, W, H, P, brushes, draw_curved_stroke_f
     """Paint 05-01c / static_01 bloodline pastel sky with bold diagonal flat_b gouache wash + tilted sculptural
     cumulus clouds (ZERO 0-deg flat sawtooth pancakes, ZERO drag_strands dots, ZERO 3D relative cloud parallax!).
     """
+    s = float(H) / 720.0
     flat_b = brushes["flat"]
     flat_v = brushes.get("flat_val")
     cloud_b = brushes.get("cloud", flat_b)
@@ -142,11 +143,11 @@ def _paint_unified_sky_and_clouds(canvas, W, H, P, brushes, draw_curved_stroke_f
         y_split_ref = 0.90
         vault_du = -2.20 * dive_acc
         vault_dv = -0.62 * dive_acc
-        dy_cam = float(rng_d.uniform(-3.0, 3.0)) * (0.4 + 0.9 * dive_acc)
+        dy_cam = float(rng_d.uniform(-3.0, 3.0)) * (0.4 + 0.9 * dive_acc) * s
         n_sky_bands = 46
         v_max_band = 1.00
     else:
-        _, vault_du, vault_dv, y_hor_n, slope_n, _, dy_cam = _get_05_01b_cam_dynamics(draw_idx, u_shot)
+        _, vault_du, vault_dv, y_hor_n, slope_n, _, dy_cam = _get_05_01b_cam_dynamics(draw_idx, u_shot, H=H)
         tilt_k = slope_n * 0.52
         y_split_ref = max(0.32, y_hor_n)
         n_sky_bands = 36
@@ -256,7 +257,7 @@ def _paint_unified_sky_and_clouds(canvas, W, H, P, brushes, draw_curved_stroke_f
             p0 = _cld_pt(uu_s + 0.10 - hl_u, vv_s + 0.14)
             pm = _cld_pt(uu_s + 0.10,        vv_s + 0.14 + float(rng_c.uniform(-0.04, 0.04)))
             p1 = _cld_pt(uu_s + 0.10 + hl_u, vv_s + 0.14)
-            hw_px = float(np.clip(th_b * H * float(rng_c.uniform(0.26, 0.38)), 14.0, 42.0))
+            hw_px = float(np.clip(th_b * H * float(rng_c.uniform(0.26, 0.38)), 14.0 * s, 42.0 * s))
             bi = int(rng_c.integers(0, len(cloud_b)))
             col_s = np.clip(c_cld_shd * float(rng_c.uniform(0.97, 1.03)), 0.08, 0.94).astype(np.float32)
             _draw_arc_3pt(
@@ -276,7 +277,7 @@ def _paint_unified_sky_and_clouds(canvas, W, H, P, brushes, draw_curved_stroke_f
             p1 = _cld_pt(uu_l + hl_u, vv_l)
             if (li + draw_idx) % 3 == 0:
                 p0, p1 = p1, p0
-            hw_px = float(np.clip(th_b * H * float(rng_c.uniform(0.28, 0.44)), 16.0, 46.0))
+            hw_px = float(np.clip(th_b * H * float(rng_c.uniform(0.28, 0.44)), 16.0 * s, 46.0 * s))
             use_flat = (li % 3 == 0)
             bi = int(rng_c.integers(0, len(flat_b if use_flat else cloud_b)))
             bt = flat_b[bi] if use_flat else cloud_b[bi]
@@ -294,7 +295,7 @@ def _paint_unified_sky_and_clouds(canvas, W, H, P, brushes, draw_curved_stroke_f
             p0 = _cld_pt(u_w + 0.32, v_w)
             pm = _cld_pt(u_w,        v_w + float(rng_c.uniform(-0.04, 0.04)))
             p1 = _cld_pt(u_w - 0.38, v_w)
-            hw_w = float(np.clip(th_b * H * float(rng_c.uniform(0.14, 0.22)), 9.0, 22.0))
+            hw_w = float(np.clip(th_b * H * float(rng_c.uniform(0.14, 0.22)), 9.0 * s, 22.0 * s))
             bi = int(rng_c.integers(0, len(broad_b)))
             _draw_arc_3pt(
                 canvas, p0, pm, p1, hw_w, broad_b[bi], c_cld_lit, None,
@@ -312,6 +313,7 @@ def _paint_layered_05_01a_grass_sea(canvas, W, H, P, brushes, draw_curved_stroke
       - Layer 4: Crisp, organic, varying-width wind-torn grass tips bursting upward into the diagonal-brushed sky
                  (ZERO perpendicular film-scratch comb lines — every stroke flows WITH the wind!).
     """
+    s = float(H) / 720.0
     sweep_b = brushes["sweep"]
     sweep_v = brushes.get("sweep_val")
     flat_b = brushes["flat"]
@@ -341,8 +343,8 @@ def _paint_layered_05_01a_grass_sea(canvas, W, H, P, brushes, draw_curved_stroke
     xs_f = np.linspace(-1.0, 1.0, W, dtype=np.float32)
     yy_g = np.arange(H, dtype=np.float32)[:, None]
     y_body = _crest_at(xs_f) + 0.055 * H  # solid grass mass sits snugly right beneath the flying tips!
-    a_body = np.clip((yy_g - y_body[None, :]) / 6.0, 0.0, 1.0)
-    v_b = np.clip((yy_g - y_body[None, :]) / np.maximum(H - y_body[None, :], 40.0), 0.0, 1.0)[..., None]
+    a_body = np.clip((yy_g - y_body[None, :]) / (6.0 * s), 0.0, 1.0)
+    v_b = np.clip((yy_g - y_body[None, :]) / np.maximum(H - y_body[None, :], 40.0 * s), 0.0, 1.0)[..., None]
     # Rich sunlit top crest grading down into deep shaded grass-root body at bottom!
     body_col = (c_mid * 0.72 + c_lit * 0.28)[None, None, :] * (1.0 - v_b) + (c_shd * 0.65 + c_root * 0.35)[None, None, :] * v_b
     canvas[:] = canvas * (1.0 - a_body[..., None]) + body_col * a_body[..., None]
@@ -355,17 +357,17 @@ def _paint_layered_05_01a_grass_sea(canvas, W, H, P, brushes, draw_curved_stroke
             continue
         xw = W * (0.5 + 0.5 * nx_w)
         yb = float(_crest_at(np.clip(nx_w, -1.0, 1.0))) + 0.03 * H
-        yw = yb + (H + 20.0 - yb) * v_w
+        yw = yb + (H + 20.0 * s - yb) * v_w
         span_w = W * float(rng_d.uniform(0.24, 0.50))
         ang_w = math.radians(-(10.0 + 12.0 * v_w + 5.0 * dive_acc))
         dx_w, dy_w = math.cos(ang_w) * span_w, -math.sin(ang_w) * span_w
         p0 = (xw - 0.5 * dx_w, yw + 0.5 * dy_w)
-        pm = (xw,              yw - float(rng_d.uniform(6.0, 18.0)))
+        pm = (xw,              yw - float(rng_d.uniform(6.0, 18.0)) * s)
         p1 = (xw + 0.5 * dx_w, yw - 0.5 * dy_w)
         bi = int(rng_d.integers(0, len(broad_b)))
         col_w = c_root if (v_w > 0.62 and wi % 2 == 0) else (c_sun if (wi % 3 == 0) else (c_shd if wi % 2 == 0 else c_lit))
         _draw_arc_3pt(
-            canvas, p0, pm, p1, float(rng_d.uniform(16.0, 38.0)), broad_b[bi], col_w, None,
+            canvas, p0, pm, p1, float(rng_d.uniform(16.0, 38.0)) * s, broad_b[bi], col_w, None,
             float(rng_d.uniform(0.60, 0.88)), draw_curved_stroke_fn,
             v_tex=(broad_v[bi] if broad_v is not None else None), v_str=0.075,
         )
@@ -394,14 +396,14 @@ def _paint_layered_05_01a_grass_sea(canvas, W, H, P, brushes, draw_curved_stroke
                 h_blade = H * (h_fr * (0.72 + 0.52 * dive_acc)) * cl_height * float(rng_d.uniform(0.76, 1.24))
                 xr = W * (0.5 + 0.5 * nx_root)
                 # Root firmly INSIDE the solid meadow body (zero detached hover!)
-                yr = min(H + 45.0, yb_r + H * float(rng_d.uniform(0.10, 0.28)))
+                yr = min(H + 45.0 * s, yb_r + H * float(rng_d.uniform(0.10, 0.28)))
                 left_boost = 1.0 + 0.36 * max(0.0, -nx_root)
                 whip_dx = -h_blade * cl_lean * left_boost * float(rng_d.uniform(0.80, 1.26))
                 xt = xr + whip_dx
                 yt = yb_r - h_blade * float(rng_d.uniform(0.18, 0.72))
-                xm = 0.54 * xr + 0.46 * xt + float(rng_d.uniform(18.0, 48.0))
-                ym = 0.54 * yr + 0.46 * yt - float(rng_d.uniform(12.0, 36.0))
-                hw_px = float(rng_d.uniform(hw_rng[0], hw_rng[1])) * (0.86 + 0.32 * dive_acc)
+                xm = 0.54 * xr + 0.46 * xt + float(rng_d.uniform(18.0, 48.0)) * s
+                ym = 0.54 * yr + 0.46 * yt - float(rng_d.uniform(12.0, 36.0)) * s
+                hw_px = float(rng_d.uniform(hw_rng[0], hw_rng[1])) * (0.86 + 0.32 * dive_acc) * s
 
                 b_idx = int(rng_d.integers(0, len(sweep_b)))
                 bt = sweep_b[b_idx]
@@ -425,6 +427,7 @@ def _paint_master_05_01b_meadow(canvas, W, H, P, brushes, draw_curved_stroke_fn,
           * Act III Finale (sheets 15..21): 3-4 dramatic sleek dark-olive foreground dry-brush shadow gusts whip
             past the lower lens right into the Beat 6 hard cut -> breathtaking horizon drop & calm release on 05-01c!
     """
+    s = float(H) / 720.0
     flat_b = brushes["flat"]
     flat_v = brushes.get("flat_val")
     cloud_b = brushes.get("cloud", flat_b)
@@ -436,7 +439,7 @@ def _paint_master_05_01b_meadow(canvas, W, H, P, brushes, draw_curved_stroke_fn,
     c_far, c_flw = P["g_far"], P["flw_smr"]
     rng_d = np.random.default_rng(90100 + draw_idx * 7907)
 
-    scroll_s, _, _, y_hor_norm, slope_norm, speed_gain, dy_cam = _get_05_01b_cam_dynamics(draw_idx, u_shot)
+    scroll_s, _, _, y_hor_norm, slope_norm, speed_gain, dy_cam = _get_05_01b_cam_dynamics(draw_idx, u_shot, H=H)
     y_hor_c = H * y_hor_norm + dy_cam
     slope_tilt = H * slope_norm
 
@@ -471,7 +474,7 @@ def _paint_master_05_01b_meadow(canvas, W, H, P, brushes, draw_curved_stroke_fn,
         + 0.018 * H * (left_f * left_f)
         + H * (0.022 * np.sin(xs_f * 2.0 + scroll_s * 0.85 + 1.7) + 0.012 * np.cos(xs_f * 3.6 + scroll_s * 0.85 - 0.5))
     )
-    a_far = np.clip((yy_g - y_far[None, :] - 4.0) / 4.0, 0.0, 1.0)
+    a_far = np.clip((yy_g - y_far[None, :] - 4.0 * s) / (4.0 * s), 0.0, 1.0)
     canvas[:] = canvas * (1.0 - a_far[..., None]) + c_far[None, None, :] * a_far[..., None]
 
     # Hand-painted dry-brush edge strokes along the far hill silhouette (KILLS smooth vector Bezier line!)
@@ -481,20 +484,20 @@ def _paint_master_05_01b_meadow(canvas, W, H, P, brushes, draw_curved_stroke_fn,
         ix0 = int(np.clip((0.5 + 0.5 * (nx_f - sp_f)) * (W - 1), 0, W - 1))
         ixm = int(np.clip((0.5 + 0.5 * nx_f) * (W - 1), 0, W - 1))
         ix1 = int(np.clip((0.5 + 0.5 * (nx_f + sp_f)) * (W - 1), 0, W - 1))
-        p0 = (W * (0.5 + 0.5 * (nx_f - sp_f)), float(y_far[ix0]) + float(rng_d.uniform(2.0, 7.0)))
-        pm = (W * (0.5 + 0.5 * nx_f),          float(y_far[ixm]) + float(rng_d.uniform(-2.0, 5.0)))
-        p1 = (W * (0.5 + 0.5 * (nx_f + sp_f)), float(y_far[ix1]) + float(rng_d.uniform(2.0, 7.0)))
+        p0 = (W * (0.5 + 0.5 * (nx_f - sp_f)), float(y_far[ix0]) + float(rng_d.uniform(2.0, 7.0)) * s)
+        pm = (W * (0.5 + 0.5 * nx_f),          float(y_far[ixm]) + float(rng_d.uniform(-2.0, 5.0)) * s)
+        p1 = (W * (0.5 + 0.5 * (nx_f + sp_f)), float(y_far[ix1]) + float(rng_d.uniform(2.0, 7.0)) * s)
         bi = int(rng_d.integers(0, len(flat_b)))
         col_fh = np.clip(c_far * float(rng_d.uniform(0.95, 1.05)), 0.08, 0.92).astype(np.float32)
         _draw_arc_3pt(
-            canvas, p0, pm, p1, float(rng_d.uniform(7.0, 14.0)), flat_b[bi], col_fh, None,
+            canvas, p0, pm, p1, float(rng_d.uniform(7.0, 14.0)) * s, flat_b[bi], col_fh, None,
             0.82, draw_curved_stroke_fn, v_tex=(flat_v[bi] if flat_v is not None else None), v_str=0.055,
         )
 
     # Main powdery Moebius olive-sage meadow base (EXACT 05-01c color harmony!)
     y_main = _y_hill_at(xs_f, scroll_s)
-    a_main = np.clip((yy_g - y_main[None, :] - 3.0) / 3.5, 0.0, 1.0)
-    v_pix = np.clip((yy_g - y_main[None, :]) / np.maximum(H - y_main[None, :], 60.0), 0.0, 1.0)
+    a_main = np.clip((yy_g - y_main[None, :] - 3.0 * s) / (3.5 * s), 0.0, 1.0)
+    v_pix = np.clip((yy_g - y_main[None, :]) / np.maximum(H - y_main[None, :], 60.0 * s), 0.0, 1.0)
     persp_pix = 0.35 + 2.40 * (v_pix ** 1.48)
     s_world_pix = scroll_s + xs_f[None, :] / persp_pix
 
@@ -524,13 +527,13 @@ def _paint_master_05_01b_meadow(canvas, W, H, P, brushes, draw_curved_stroke_fn,
     for hi in range(18):
         nx_c = -1.04 + hi * 0.128 + float(rng_d.uniform(-0.025, 0.025))
         sp_n = float(rng_d.uniform(0.14, 0.24))
-        p0 = (W * (0.5 + 0.5 * (nx_c - sp_n)), float(_y_hill_at(nx_c - sp_n, scroll_s)) + float(rng_d.uniform(-2.0, 6.0)))
-        pm = (W * (0.5 + 0.5 * nx_c),          float(_y_hill_at(nx_c, scroll_s)) + float(rng_d.uniform(-3.0, 5.0)))
-        p1 = (W * (0.5 + 0.5 * (nx_c + sp_n)), float(_y_hill_at(nx_c + sp_n, scroll_s)) + float(rng_d.uniform(2.0, 9.0)))
+        p0 = (W * (0.5 + 0.5 * (nx_c - sp_n)), float(_y_hill_at(nx_c - sp_n, scroll_s)) + float(rng_d.uniform(-2.0, 6.0)) * s)
+        pm = (W * (0.5 + 0.5 * nx_c),          float(_y_hill_at(nx_c, scroll_s)) + float(rng_d.uniform(-3.0, 5.0)) * s)
+        p1 = (W * (0.5 + 0.5 * (nx_c + sp_n)), float(_y_hill_at(nx_c + sp_n, scroll_s)) + float(rng_d.uniform(2.0, 9.0)) * s)
         bi = int(rng_d.integers(0, len(broad_b)))
         col_h = c_lit if ((hi + draw_idx) % 2 == 0) else c_mid
         _draw_arc_3pt(
-            canvas, p0, pm, p1, float(rng_d.uniform(7.5, 14.5)), broad_b[bi], col_h, None,
+            canvas, p0, pm, p1, float(rng_d.uniform(7.5, 14.5)) * s, broad_b[bi], col_h, None,
             0.84, draw_curved_stroke_fn,
             v_tex=(broad_v[bi] if broad_v is not None else None), v_str=0.06,
         )
@@ -548,7 +551,7 @@ def _paint_master_05_01b_meadow(canvas, W, H, P, brushes, draw_curved_stroke_fn,
         if nx_c < -1.55 or nx_c > 1.55:
             continue
         xc, yc, yhc = _ground_pt(nx_c, v_dp)
-        if yc < yhc + 6.0 or yc > H + 48.0:
+        if yc < yhc + 6.0 * s or yc > H + 48.0 * s:
             continue
         rng_k = np.random.default_rng(98200 + ki * 97 + draw_idx * 3571)
         left_st = 1.0 + 0.44 * max(0.0, -nx_c)
@@ -558,12 +561,12 @@ def _paint_master_05_01b_meadow(canvas, W, H, P, brushes, draw_curved_stroke_fn,
         ang_r = math.radians(fan_deg)
         dx_s, dy_s = math.cos(ang_r) * span_px, -math.sin(ang_r) * span_px
         p0 = (xc - 0.50 * dx_s, yc + 0.50 * dy_s)
-        pm = (xc,               yc - float(rng_k.uniform(4.0, 14.0)) * (0.35 + 0.75 * v_dp))
+        pm = (xc,               yc - float(rng_k.uniform(4.0, 14.0)) * (0.35 + 0.75 * v_dp) * s)
         p1 = (xc + 0.50 * dx_s, yc - 0.50 * dy_s)
         bi = (ki + (draw_idx // 3)) % len(cloud_b)
         is_dk = (ki % 2 == 0)
         col_sw = (c_shd * 0.72 + c_mid * 0.28).astype(np.float32) if is_dk else (c_lit * 0.55 + c_sun * 0.45).astype(np.float32)
-        hw_sw = float(np.clip((12.0 + 42.0 * v_dp) * float(rng_k.uniform(0.85, 1.22)), 10.0, 62.0))
+        hw_sw = float(np.clip((12.0 + 42.0 * v_dp) * float(rng_k.uniform(0.85, 1.22)), 10.0, 62.0)) * s
         _draw_arc_3pt(
             canvas, p0, pm, p1, hw_sw, cloud_b[bi], col_sw, None,
             float(np.clip(0.30 + 0.32 * v_dp, 0.26, 0.64)), draw_curved_stroke_fn,
@@ -613,9 +616,9 @@ def _paint_master_05_01b_meadow(canvas, W, H, P, brushes, draw_curved_stroke_fn,
 
         rng_k = np.random.default_rng(99000 + ti * 83 + draw_idx * 3733)
         xc, yc, yhc = _ground_pt(nx_c, v_dp)
-        xc += float(rng_k.uniform(-6.0, 6.0))
-        yc += float(rng_k.uniform(-3.5, 3.5))
-        if yc < yhc + 5.0 or yc > H + 52.0:
+        xc += float(rng_k.uniform(-6.0, 6.0)) * s
+        yc += float(rng_k.uniform(-3.5, 3.5)) * s
+        if yc < yhc + 5.0 * s or yc > H + 52.0 * s:
             continue
 
         # Progressive acceleration stretch across Act I -> Act II -> Act III + left-exit acceleration!
@@ -635,7 +638,7 @@ def _paint_master_05_01b_meadow(canvas, W, H, P, brushes, draw_curved_stroke_fn,
         dy_s = -math.sin(ang_r) * span_px
 
         p0 = (xc - 0.50 * dx_s, yc + 0.50 * dy_s)
-        pm = (xc,               yc - float(rng_k.uniform(3.0, 15.0)) * (0.30 + 0.80 * v_dp))
+        pm = (xc,               yc - float(rng_k.uniform(3.0, 15.0)) * (0.30 + 0.80 * v_dp) * s)
         p1 = (xc + 0.50 * dx_s, yc - 0.50 * dy_s)
 
         bi = (b_fixed + (draw_idx // 3)) % len(broad_b)
@@ -649,7 +652,7 @@ def _paint_master_05_01b_meadow(canvas, W, H, P, brushes, draw_curved_stroke_fn,
             # Shorter organic flower-cluster blur (still clearly fast-streaked, never rigid chalk ruler!)
             p0 = (xc - 0.34 * dx_s, yc + 0.34 * dy_s)
             p1 = (xc + 0.34 * dx_s, yc - 0.34 * dy_s)
-            hw_s = float(np.clip((4.5 + 11.5 * v_dp) * hw_mul, 4.2, 16.5))
+            hw_s = float(np.clip((4.5 + 11.5 * v_dp) * hw_mul, 4.2, 16.5)) * s
             alp_s = float(np.clip(0.46 + 0.34 * v_dp, 0.42, 0.82))
         elif kind == "olive_gust":
             # Bold powdery dark-olive hog-bristle gouache wind gust (loaded flat_b + broad_drag -> ZERO dots!)
@@ -657,20 +660,20 @@ def _paint_master_05_01b_meadow(canvas, W, H, P, brushes, draw_curved_stroke_fn,
             use_fl = (ti % 3 == 0)
             bt = flat_b[bi % len(flat_b)] if use_fl else broad_b[bi]
             vt = (flat_v[bi % len(flat_v)] if flat_v is not None else None) if use_fl else (broad_v[bi] if broad_v is not None else None)
-            hw_s = float(np.clip((5.2 + 21.0 * v_dp) * hw_mul, 4.8, 32.0))
+            hw_s = float(np.clip((5.2 + 21.0 * v_dp) * hw_mul, 4.8, 32.0)) * s
             alp_s = float(np.clip(0.46 + 0.42 * v_dp, 0.42, 0.90))
         elif kind == "sun_pull":
             # Luminous powdery sunlit warm-sage gouache sweep!
             col_s = c_sun if (ti % 2 == 0) else c_lit
             bt = broad_b[bi] if (ti % 3 != 0) else flat_b[bi % len(flat_b)]
             vt = (broad_v[bi] if broad_v is not None else None) if (ti % 3 != 0) else (flat_v[bi % len(flat_v)] if flat_v is not None else None)
-            hw_s = float(np.clip((6.2 + 23.0 * v_dp) * hw_mul, 5.5, 34.0))
+            hw_s = float(np.clip((6.2 + 23.0 * v_dp) * hw_mul, 5.5, 34.0)) * s
             alp_s = float(np.clip(0.52 + 0.36 * v_dp, 0.48, 0.90))
         else:
             col_s = (c_shd * 0.52 + c_mid * 0.48).astype(np.float32)
             bt = flat_b[bi % len(flat_b)]
             vt = flat_v[bi % len(flat_v)] if flat_v is not None else None
-            hw_s = float(np.clip((7.5 + 26.0 * v_dp) * hw_mul, 6.5, 38.0))
+            hw_s = float(np.clip((7.5 + 26.0 * v_dp) * hw_mul, 6.5, 38.0)) * s
             alp_s = float(np.clip(0.46 + 0.36 * v_dp, 0.42, 0.84))
 
         _draw_arc_3pt(
@@ -700,11 +703,11 @@ def _paint_master_05_01b_meadow(canvas, W, H, P, brushes, draw_curved_stroke_fn,
             ang_g = math.radians(-(17.5 + 5.5 * t_act3))
             dx_g, dy_g = math.cos(ang_g) * span_g, -math.sin(ang_g) * span_g
             p0 = (xc_g - 0.52 * dx_g, yc_g + 0.52 * dy_g)
-            pm = (xc_g,               yc_g - 10.0)
+            pm = (xc_g,               yc_g - 10.0 * s)
             p1 = (xc_g + 0.48 * dx_g, yc_g - 0.48 * dy_g)
             bi = (gi * 3 + draw_idx) % len(broad_b)
             col_g = (c_root * 0.80 + c_shd * 0.20).astype(np.float32) if (gi % 2 == 0) else c_shd
-            hw_g = float(32.0 + 30.0 * t_act3)
+            hw_g = float(32.0 + 30.0 * t_act3) * s
             alp_g = float(np.clip((0.44 + 0.34 * t_act3) * (0.70 + 0.30 * (gi % 2)), 0.0, 0.80))
             _draw_arc_3pt(
                 canvas, p0, pm, p1, hw_g, broad_b[bi], col_g, None, alp_g,

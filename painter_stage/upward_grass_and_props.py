@@ -336,8 +336,9 @@ def draw_f3b_hat_and_skirt(canvas, W, H, cam_pos, cam_R, focal_mm, sensor_w_mm,
     if hz_a[0] < 0.20:
         return
     hx, hy, hz = float(hx_a[0]), float(hy_a[0]), float(hz_a[0])
+    s = float(H) / 720.0
     # Hat outer brim horizontal radius in world meters (~0.21m -> ~200 px at 1.0m distance!)
-    r_brim_px = float(np.clip((0.205 * f_px) / max(hz, 0.35), 40.0, 0.24 * W))
+    r_brim_px = float(np.clip((0.205 * f_px) / max(hz, 0.35), 40.0 * s, 0.24 * W))
     r_crown_px = r_brim_px * 0.56
     # 3/4 foreshortening ratio for a flat hat lying on grass viewed at -35 deg pitch: sin(35 deg) ≈ 0.58!
     fy_persp = 0.60
@@ -378,8 +379,8 @@ def draw_f3b_hat_and_skirt(canvas, W, H, cam_pos, cam_R, focal_mm, sensor_w_mm,
     # Softly fade radial boundary for smooth 1.5px anti-aliased hand-painted edge
     skirt_alpha = np.clip((r_hem - r_s) / 2.2, 0.0, 1.0) * (ang_deg_s > -74.0) * (ang_deg_s < 4.0)
     # Cast meadow shadow extending cleanly 16-24px beyond hem toward lower-right
-    r_sh_s = np.sqrt((dx_s - 18.0) ** 2 + (dy_s - 12.0) ** 2)
-    sh_alpha = np.clip((r_hem + 14.0 - r_sh_s) / 14.0, 0.0, 1.0) * (1.0 - skirt_alpha) * 0.36
+    r_sh_s = np.sqrt((dx_s - 18.0 * s) ** 2 + (dy_s - 12.0 * s) ** 2)
+    sh_alpha = np.clip((r_hem + 14.0 * s - r_sh_s) / (14.0 * s), 0.0, 1.0) * (1.0 - skirt_alpha) * 0.36
     patch_s = canvas[sy_min:H, 0:sx_max]
     patch_s[:] = patch_s * (1.0 - sh_alpha[..., None]) + sh_col[None, None, :] * sh_alpha[..., None]
 
@@ -402,15 +403,15 @@ def draw_f3b_hat_and_skirt(canvas, W, H, cam_pos, cam_R, focal_mm, sensor_w_mm,
             sk_buf,
             ox + math.cos(ar_p) * (0.08 * W), oy - sy_min + math.sin(ar_p) * (0.08 * W),
             ox + math.cos(ar_p) * (0.39 * W), oy - sy_min + math.sin(ar_p) * (0.39 * W),
-            (10.0 if pi % 2 == 0 else -10.0), 0.018 * W,
+            (10.0 * s if pi % 2 == 0 else -10.0 * s), 0.018 * W,
             flat_b[pi % len(flat_b)], c_p, None, 0.26,
             val_mod_tex=(flat_v[pi % len(flat_v)] if flat_v is not None else None), val_strength=0.05,
         )
     # Delicate Moebius hem contour line strictly hugging outer scalloped edge!
-    hem_edge = np.clip(1.0 - np.abs(r_hem - r_s - 1.4) / 1.8, 0.0, 1.0) * (skirt_alpha > 0.25)
+    hem_edge = np.clip(1.0 - np.abs(r_hem - r_s - 1.4 * s) / (1.8 * s), 0.0, 1.0) * (skirt_alpha > 0.25)
     sk_buf[:] = sk_buf * (1.0 - 0.52 * hem_edge[..., None]) + sk_line[None, None, :] * (0.52 * hem_edge[..., None])
     # Delicate Moebius fold crease lines in pleat valleys
-    valley_line = np.clip((0.10 - pleat_v) / 0.10, 0.0, 1.0) * (r_s > 0.18 * W) * (r_s < r_hem - 10.0)
+    valley_line = np.clip((0.10 - pleat_v) / 0.10, 0.0, 1.0) * (r_s > 0.18 * W) * (r_s < r_hem - 10.0 * s)
     sk_buf[:] = sk_buf * (1.0 - 0.42 * valley_line[..., None]) + sk_line[None, None, :] * (0.42 * valley_line[..., None])
 
     # Composite crisp hand-painted skirt onto meadow
@@ -494,7 +495,7 @@ def draw_f3b_hat_and_skirt(canvas, W, H, cam_pos, cam_R, focal_mm, sensor_w_mm,
                 val_mod_tex=(flat_v[bi_h % len(flat_v)] if flat_v is not None else None), val_strength=0.06,
             )
         # Delicate Moebius outer brim contour line
-        brim_edge = np.clip(1.0 - np.abs(1.0 - d_brim) * (rx_b * 0.36), 0.0, 1.0) * (brim_a > 0.2)
+        brim_edge = np.clip(1.0 - np.abs(1.0 - d_brim) * (rx_b * (0.36 / s)), 0.0, 1.0) * (brim_a > 0.2)
         brim_buf[:] = brim_buf * (1.0 - 0.52 * brim_edge[..., None]) + straw_line[None, None, :] * (0.52 * brim_edge[..., None])
 
         # Composite brim onto meadow
@@ -513,7 +514,7 @@ def draw_f3b_hat_and_skirt(canvas, W, H, cam_pos, cam_R, focal_mm, sensor_w_mm,
         crown_buf[top_inner] = straw_mid
         # Crisp warm-cream SILK HATBAND hugging lower 30% of crown cleanly along curved base!
         band_h_px = crown_h * 0.28
-        in_band = (yy_h <= y_bot_arc + 1.0) & (yy_h >= y_bot_arc - band_h_px) & (in_x_crown > 0.3)
+        in_band = (yy_h <= y_bot_arc + 1.0 * s) & (yy_h >= y_bot_arc - band_h_px) & (in_x_crown > 0.3)
         band_col = np.where((x_cn > 0.20)[..., None], band_shad[None, None, :], band_lit[None, None, :])
         crown_buf = np.where(in_band[..., None], band_col, crown_buf)
         # Subtle gouache stroke grain clipped strictly inside crown!
@@ -526,9 +527,9 @@ def draw_f3b_hat_and_skirt(canvas, W, H, cam_pos, cam_R, focal_mm, sensor_w_mm,
                 val_mod_tex=(flat_v[(ci_h + 1) % len(flat_v)] if flat_v is not None else None), val_strength=0.05,
             )
         # Delicate Moebius structural lines: crown top rim & outer silhouette
-        top_edge = np.clip(1.0 - np.abs(1.0 - d_top) * (rx_c * 0.42), 0.0, 1.0) * (crown_a > 0.2)
+        top_edge = np.clip(1.0 - np.abs(1.0 - d_top) * (rx_c * (0.42 / s)), 0.0, 1.0) * (crown_a > 0.2)
         crown_buf[:] = crown_buf * (1.0 - 0.42 * top_edge[..., None]) + straw_line[None, None, :] * (0.42 * top_edge[..., None])
-        band_top_edge = np.clip(1.0 - np.abs(yy_h - (y_bot_arc - band_h_px)) * 0.70, 0.0, 1.0) * (in_x_crown > 0.35)
+        band_top_edge = np.clip(1.0 - np.abs(yy_h - (y_bot_arc - band_h_px)) * (0.70 / s), 0.0, 1.0) * (in_x_crown > 0.35)
         crown_buf[:] = crown_buf * (1.0 - 0.35 * band_top_edge[..., None]) + straw_line[None, None, :] * (0.35 * band_top_edge[..., None])
 
         # Composite crown cleanly on top of brim
@@ -546,14 +547,14 @@ def draw_f3b_hat_and_skirt(canvas, W, H, cam_pos, cam_R, focal_mm, sensor_w_mm,
         ry1 = rib_y0 + math.sin(ang) * r_brim_px * len_m
         sag_r = r_brim_px * (0.075 + 0.105 * flutter) * (-1.0 if r_i == 0 else 1.0)
         # Soft cast ribbon shadow on grass
-        draw_curved_stroke_fn(canvas, rib_x0 + 4.0, rib_y0 + 7.0, rx1 + 4.0, ry1 + 9.0 + 18.0 * flutter,
+        draw_curved_stroke_fn(canvas, rib_x0 + 4.0 * s, rib_y0 + 7.0 * s, rx1 + 4.0 * s, ry1 + 9.0 * s + 18.0 * s * flutter,
                               sag_r * 0.55, r_brim_px * 0.032, flat_b[r_i], sh_col, None, 0.28 + 0.12 * flutter)
         c_rib = band_lit if r_i == 0 else band_shad
         draw_curved_stroke_fn(canvas, rib_x0, rib_y0, rx1, ry1, sag_r, r_brim_px * 0.036,
                               flat_b[r_i], c_rib, band_lit, 0.97)
     # Small neat silk ribbon knot on right side of hatband
-    draw_curved_stroke_fn(canvas, rib_x0 - 8.0, rib_y0 - 4.0, rib_x0 + 10.0, rib_y0 + 4.0,
-                          4.0, r_brim_px * 0.052, flat_b[0], band_lit, None, 0.98)
+    draw_curved_stroke_fn(canvas, rib_x0 - 8.0 * s, rib_y0 - 4.0 * s, rib_x0 + 10.0 * s, rib_y0 + 4.0 * s,
+                          4.0 * s, r_brim_px * 0.052, flat_b[0], band_lit, None, 0.98)
 
     # 4) Delicate sunlit laid-down grass blades tucking naturally over outer skirt edge & lower hat brim + soft right-edge framing
     #    (strictly unified along gentle breeze toward upper-right -> ZERO 60-deg crossed bamboo ladder!)
@@ -579,7 +580,7 @@ def draw_f3b_hat_and_skirt(canvas, W, H, cam_pos, cam_R, focal_mm, sensor_w_mm,
     ]
     for ti, (gx0, gy0, gx1, gy1, gsag, ghw, gc0, gc1, galp) in enumerate(tuck_specs):
         draw_curved_stroke_fn(
-            canvas, gx0, gy0, gx1, gy1, gsag, ghw,
+            canvas, gx0, gy0, gx1, gy1, gsag * s, ghw * s,
             sweep_b[ti % len(sweep_b)], gc0, gc1, galp,
             val_mod_tex=(sweep_v[ti % len(sweep_v)] if sweep_v is not None else None), val_strength=0.055,
         )

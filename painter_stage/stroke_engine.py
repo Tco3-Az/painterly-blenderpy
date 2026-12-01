@@ -85,13 +85,22 @@ def get_paper_texture(H, W, state=0):
     if key in _PAPER_CACHE:
         return _PAPER_CACHE[key]
     rng = np.random.default_rng(7700 + state * 137)
-    g_lo = rng.normal(0.0, 1.0, (H // 6, W // 6)).astype(np.float32)
-    g_hi = rng.normal(0.0, 1.0, (H // 2, W // 2)).astype(np.float32)
+    bh, bw = 720, 1280
+    g_lo = rng.normal(0.0, 1.0, (bh // 6, bw // 6)).astype(np.float32)
+    g_hi = rng.normal(0.0, 1.0, (bh // 2, bw // 2)).astype(np.float32)
     p_lo = np.array(Image.fromarray(np.clip((g_lo * 0.25 + 0.5) * 255, 0, 255).astype(np.uint8))
                     .resize((W, H), Image.BILINEAR), dtype=np.float32) / 255.0 - 0.5
     p_hi = np.array(Image.fromarray(np.clip((g_hi * 0.25 + 0.5) * 255, 0, 255).astype(np.uint8))
                     .resize((W, H), Image.BILINEAR), dtype=np.float32) / 255.0 - 0.5
-    fib_x = rng.normal(0.0, 0.35, (H, 1)).astype(np.float32)
+    fib_base = rng.normal(0.0, 0.35, (bh, 1)).astype(np.float32)
+    if H == bh:
+        fib_x = fib_base
+    else:
+        yi = np.linspace(0.0, bh - 1.0, H, dtype=np.float32)
+        y0 = np.floor(yi).astype(np.int32)
+        y1 = np.minimum(y0 + 1, bh - 1)
+        fy = (yi - y0)[:, None]
+        fib_x = fib_base[y0] * (1.0 - fy) + fib_base[y1] * fy
     tex = np.clip((0.55 * p_lo + 0.45 * p_hi + 0.08 * fib_x) * 2.0, -1.0, 1.0)
     _PAPER_CACHE[key] = tex
     return tex
@@ -615,13 +624,14 @@ def _paint_cel_character_pass(canvas, base_rgb, char_mask, brushes, sky, shot, i
       5. On lying-ground shots: 52 deterministic 3D world-locked edge grass blades overlapping Amy's outer rim.
     """
     H, W, _ = canvas.shape
+    s = float(H) / 720.0
     ys_c, xs_c = np.where(char_mask)
     if len(xs_c) < 20:
         return
     bx0, bx1 = int(xs_c.min()), int(xs_c.max()) + 1
     by0, by1 = int(ys_c.min()), int(ys_c.max()) + 1
     bw, bh = max(1, bx1 - bx0), max(1, by1 - by0)
-    if shot == "F1" and eff_abstraction > 0.32 and max(bw, bh) < 95:
+    if shot == "F1" and eff_abstraction > 0.32 and max(bw, bh) < 95 * s:
         return
     sid_c = info.get("shot_id", "")
     is_f3a = (override_info is None and (sid_c == "05-03a" or (sid_c == "" and shot == "F3" and info.get("special_mode") != "f3b_hat_hold")))
@@ -636,10 +646,10 @@ def _paint_cel_character_pass(canvas, base_rgb, char_mask, brushes, sky, shot, i
     # 1) Grounded contact shadow directly beneath Amy_Lying on painted grass (F1, F4 overhead, turnaround/aerial!)
     if is_lying_ground and not is_f3a:
         sh_col = pal.grass_color_for_sky(pal.GRASS_DARK * 0.56 + pal.MOON_BLUE * 0.28, sky).astype(np.float32)
-        rad_sh = max(3, min(16, int(round(0.062 * min(bw, bh)))))
-        ox_s = max(2, rad_sh // 2)
-        oy_s = max(2, rad_sh // 2)
-        pad = rad_sh + 6
+        rad_sh = max(int(round(3 * s)), min(int(round(16 * s)), int(round(0.062 * min(bw, bh)))))
+        ox_s = max(int(round(2 * s)), rad_sh // 2)
+        oy_s = max(int(round(2 * s)), rad_sh // 2)
+        pad = rad_sh + int(round(6 * s))
         sy0, sy1 = max(0, by0 - pad), min(H, by1 + pad)
         sx0, sx1 = max(0, bx0 - pad), min(W, bx1 + pad)
         sub_m = char_mask[sy0:sy1, sx0:sx1]
@@ -736,7 +746,8 @@ def _paint_cel_character_pass(canvas, base_rgb, char_mask, brushes, sky, shot, i
         # Smooth interior distance field from SKY-ADJACENT silhouette boundary (keep bottom viewport crop solid!)
         dist_in = np.zeros((bh, bw), dtype=np.float32)
         cur_m = local_mask.copy()
-        for step_d in range(1, 20):
+        n_er_h = int(round(20 * s))
+        for step_d in range(1, n_er_h):
             if not np.any(cur_m):
                 break
             er = cur_m.copy()
@@ -755,11 +766,12 @@ def _paint_cel_character_pass(canvas, base_rgb, char_mask, brushes, sky, shot, i
                 er[:, -1] = False
             dist_in[cur_m & (~er)] = float(step_d)
             cur_m = er
-        dist_in[cur_m] = 20.0
+        dist_in[cur_m] = float(n_er_h)
 
-        # Smooth 7-pass box blur on lum_h -> 100% eliminates 1-sample Cycles stipple noise for razor-clean anime Cel bands!
+        # Smooth box blur on lum_h -> 100% eliminates 1-sample Cycles stipple noise for razor-clean anime Cel bands!
         lum_sm = lum_h.copy()
-        for _ in range(7):
+        n_blur_h = int(round(7 * s * s))
+        for _ in range(n_blur_h):
             pl = np.pad(lum_sm, 1, mode='edge')
             lum_sm = (
                 pl[:-2, :-2] + pl[:-2, 1:-1] + pl[:-2, 2:]
@@ -772,29 +784,31 @@ def _paint_cel_character_pass(canvas, base_rgb, char_mask, brushes, sky, shot, i
         raw_cuff = local_mask & ((sub_rgb[..., 2] - sub_rgb[..., 0]) > 0.12)
         is_cuff = raw_cuff.copy()
         cuff_y_line = None
-        if int(raw_cuff.sum()) > 120:
+        if int(raw_cuff.sum()) > int(round(120 * s * s)):
             cols_c = np.where(np.any(raw_cuff, axis=0))[0]
             top_x, top_y = [], []
+            min_y_skin = int(round(2 * s))
+            look_skin = int(round(6 * s))
             for xc_col in cols_c:
                 ys_col = np.where(raw_cuff[:, xc_col])[0]
                 if len(ys_col) > 0:
                     y0_c = int(ys_col[0])
                     # Only include wrist seam columns that touch skin above (not outer diagonal forearm edges!)
-                    if y0_c >= 2 and np.any(local_mask[max(0, y0_c - 6):y0_c, xc_col] & (~raw_cuff[max(0, y0_c - 6):y0_c, xc_col])):
+                    if y0_c >= min_y_skin and np.any(local_mask[max(0, y0_c - look_skin):y0_c, xc_col] & (~raw_cuff[max(0, y0_c - look_skin):y0_c, xc_col])):
                         top_x.append(float(xc_col))
                         top_y.append(float(y0_c))
-            if len(top_x) >= 12:
+            if len(top_x) >= int(round(12 * s)):
                 tx_a = np.array(top_x, dtype=np.float32)
                 ty_a = np.array(top_y, dtype=np.float32)
                 slope_c, int_c = np.polyfit(tx_a, ty_a, 1)
                 slope_c = float(np.clip(slope_c, -0.55, 0.55))
-                # Gentle natural curved cuff arch bowing 3px upward across the wrist center
+                # Gentle natural curved cuff arch bowing 3*s px upward across the wrist center
                 cx_seam = float(np.median(tx_a))
-                hw_seam = max(float(tx_a.max() - tx_a.min()) * 0.5, 10.0)
-                arch_c = -3.0 * np.clip(1.0 - ((xx_h - cx_seam) / hw_seam) ** 2, 0.0, 1.0)
+                hw_seam = max(float(tx_a.max() - tx_a.min()) * 0.5, 10.0 * s)
+                arch_c = -3.0 * s * np.clip(1.0 - ((xx_h - cx_seam) / hw_seam) ** 2, 0.0, 1.0)
                 cuff_y_line = slope_c * xx_h + int_c + arch_c
-                # Restrict cleanly to forearm side (within +-14px of raw_cuff vertically so thumb NEVER gets touched!)
-                y_cuff_min = float(np.percentile(ty_a, 10)) - 12.0
+                # Restrict cleanly to forearm side (within +-14*s px of raw_cuff vertically so thumb NEVER gets touched!)
+                y_cuff_min = float(np.percentile(ty_a, 10)) - 12.0 * s
                 is_cuff = local_mask & (yy_h >= cuff_y_line) & (yy_h >= y_cuff_min)
         is_hand = local_mask & (~is_cuff)
 
@@ -823,7 +837,7 @@ def _paint_cel_character_pass(canvas, base_rgb, char_mask, brushes, sky, shot, i
             q18 = float(np.percentile(lh_vals, 18))
             q78 = float(np.percentile(lh_vals, 78))
             lum_n = np.clip((lum_sm - q18) / max(q78 - q18, 0.05), 0.0, 1.0)
-            thin_w = np.clip((16.0 - dist_in) / 15.0, 0.0, 1.0)
+            thin_w = np.clip((16.0 * s - dist_in) / (15.0 * s), 0.0, 1.0)
             core_sh = np.clip(1.0 - d_palm, 0.0, 1.0) * 0.48
             dir_l = np.clip(0.56 - 0.50 * (fx_h - 0.48) - 0.38 * (fy_h - 0.46), 0.0, 1.0)
             shade_v = 0.26 * lum_n + 0.40 * thin_w + 0.28 * dir_l + tendon_ridge - core_sh
@@ -839,18 +853,18 @@ def _paint_cel_character_pass(canvas, base_rgb, char_mask, brushes, sky, shot, i
             char_buf[is_hand] = base_hand_c[is_hand]
 
             # Soft organic warm backlit translucent sunlight rim along spread fingers, finger-webs & thumb!
-            rim_reach = np.where(fy_h < 0.62, 11.0, 7.5)
+            rim_reach = np.where(fy_h < 0.62, 11.0 * s, 7.5 * s)
             rim_k = np.clip((rim_reach - dist_in) / rim_reach, 0.0, 1.0) ** 1.65
             sky_bias = np.clip(0.72 + 0.28 * (0.65 - fy_h) - 0.16 * (fx_h - 0.45), 0.40, 1.0)
             rk = np.clip(rim_k * sky_bias * 0.82, 0.0, 0.85)
             char_buf[is_hand] = char_buf[is_hand] * (1.0 - rk[is_hand, None]) + hand_rim[None, :] * rk[is_hand, None]
 
-            # Subtle cast shadow of crisp shirt cuff onto wrist skin (2..5px directly above cuff seam)
+            # Subtle cast shadow of crisp shirt cuff onto wrist skin (2..5*s px directly above cuff seam)
             if cuff_y_line is not None:
                 d_above = cuff_y_line - yy_h
-                wrist_sh = is_hand & (d_above >= 0.0) & (d_above < 4.5)
+                wrist_sh = is_hand & (d_above >= 0.0) & (d_above < 4.5 * s)
                 if np.any(wrist_sh):
-                    ws_k = np.clip((4.5 - d_above[wrist_sh]) / 4.5, 0.0, 1.0) * 0.30
+                    ws_k = np.clip((4.5 * s - d_above[wrist_sh]) / (4.5 * s), 0.0, 1.0) * 0.30
                     char_buf[wrist_sh] = char_buf[wrist_sh] * (1.0 - ws_k[:, None]) + hand_deep[None, :] * ws_k[:, None]
 
             # Subtle organic hand-painted gouache warmth locked to normalized hand UV
@@ -859,8 +873,8 @@ def _paint_cel_character_pass(canvas, base_rgb, char_mask, brushes, sky, shot, i
             mottle = 0.016 * (np.sin(u_g + 0.7 * np.cos(v_g)) * np.cos(v_g * 0.8 - 0.5 * u_g))
             char_buf[is_hand] = np.clip(char_buf[is_hand] * (1.0 + mottle[is_hand, None]), 0.06, 0.96)
 
-            # Delicate 1.5px Moebius outer hand contour
-            edge_h = is_hand & (dist_in <= 1.5) & (fy_h < 0.98)
+            # Delicate 1.5*s px Moebius outer hand contour
+            edge_h = is_hand & (dist_in <= 1.5 * s) & (fy_h < 0.98)
             char_buf[edge_h] = char_buf[edge_h] * 0.66 + hand_line[None, :] * 0.34
 
         if np.any(is_cuff):
@@ -871,7 +885,7 @@ def _paint_cel_character_pass(canvas, base_rgb, char_mask, brushes, sky, shot, i
                 xs_r = np.where(is_cuff[yr])[0]
                 if len(xs_r) >= 2:
                     mid_r = 0.5 * (float(xs_r[0]) + float(xs_r[-1]))
-                    hw_r = max(0.5 * float(xs_r[-1] - xs_r[0]), 6.0)
+                    hw_r = max(0.5 * float(xs_r[-1] - xs_r[0]), 6.0 * s)
                     cuff_u[yr, xs_r] = (xs_r.astype(np.float32) - mid_r) / hw_r
             # Cylindrical backlit cotton sleeve: crisp sunlit left highlight, clean mid cotton center, soft periwinkle drapery shadow right
             pleat_v = 0.14 * np.sin(cuff_u * 5.2 + 0.45)
@@ -884,16 +898,16 @@ def _paint_cel_character_pass(canvas, base_rgb, char_mask, brushes, sky, shot, i
                 + cuff_shd[None, None, :] * t_cs[..., None]
             )
             # Soft warm sunlit rim along outer sleeve silhouette edges (strictly away from bottom viewport crop)
-            c_rim = is_cuff & (dist_in <= 3.5)
+            c_rim = is_cuff & (dist_in <= 3.5 * s)
             char_buf[is_cuff] = cuff_col[is_cuff]
             char_buf[c_rim] = char_buf[c_rim] * 0.45 + cuff_lit[None, :] * 0.55
-            # Crisp 2px Moebius wrist cuff hem seam + tailored top band
+            # Crisp 2*s px Moebius wrist cuff hem seam + tailored top band
             if cuff_y_line is not None:
                 d_below = yy_h - cuff_y_line
-                cuff_seam = is_cuff & (d_below >= 0.0) & (d_below <= 2.2)
+                cuff_seam = is_cuff & (d_below >= 0.0) & (d_below <= 2.2 * s)
                 char_buf[cuff_seam] = char_buf[cuff_seam] * 0.30 + cuff_line[None, :] * 0.70
-                # Subtle cuff fold stitch band 14px below wrist edge
-                stitch_m = is_cuff & (np.abs(d_below - 15.0) < 1.2)
+                # Subtle cuff fold stitch band 15*s px below wrist edge
+                stitch_m = is_cuff & (np.abs(d_below - 15.0 * s) < 1.2 * s)
                 char_buf[stitch_m] = char_buf[stitch_m] * 0.75 + cuff_shd[None, :] * 0.25
     elif is_f6c_tip:
         # Round S9b: 17-bone slender male fingertips reaching up from bottom-right (rhyming directly with 05-04b!)
@@ -908,7 +922,8 @@ def _paint_cel_character_pass(canvas, base_rgb, char_mask, brushes, sky, shot, i
         # Viewport-border-safe interior distance (NEVER draws a rim bar along bottom/right viewport crop!)
         cur_m = local_mask.copy()
         dist_t = np.zeros((bh, bw), dtype=np.float32)
-        for step_d in range(1, 20):
+        n_er_t = int(round(20 * s))
+        for step_d in range(1, n_er_t):
             if not np.any(cur_m):
                 break
             er = cur_m.copy()
@@ -924,11 +939,12 @@ def _paint_cel_character_pass(canvas, base_rgb, char_mask, brushes, sky, shot, i
                 er[:, -1] = False
             dist_t[cur_m & (~er)] = float(step_d)
             cur_m = er
-        dist_t[cur_m] = 20.0
+        dist_t[cur_m] = float(n_er_t)
 
         # Smooth silhouette field to compute clean outward 2D boundary normals for true directional cobalt rim lighting!
         sm_m = local_mask.astype(np.float32)
-        for _ in range(4):
+        n_sm_t = int(round(4 * s * s))
+        for _ in range(n_sm_t):
             pm = np.pad(sm_m, 1, mode='edge')
             sm_m = (
                 pm[:-2, :-2] + pm[:-2, 1:-1] + pm[:-2, 2:]
@@ -943,21 +959,22 @@ def _paint_cel_character_pass(canvas, base_rgb, char_mask, brushes, sky, shot, i
         nx_out /= nlen
         ny_out /= nlen
 
-        # Direction from each pixel toward the hovering cobalt ink drop (~560, ~235)
-        to_ix = 560.0 - gx_t
-        to_iy = 235.0 - gy_t
+        # Direction from each pixel toward the hovering cobalt ink drop (~560/1280*W, ~235/720*H)
+        to_ix = 560.0 * (float(W) / 1280.0) - gx_t
+        to_iy = 235.0 * s - gy_t
         to_d = np.sqrt(to_ix * to_ix + to_iy * to_iy) + 1e-5
         to_ix /= to_d
         to_iy /= to_d
         # Positive ONLY on the upper-left fingertip edges & finger shafts physically facing the cobalt ink drop!
         facing_ink = np.clip(nx_out * to_ix + ny_out * to_iy, 0.0, 1.0)
         # Smooth proximity falloff (strongest on leading index/middle fingertips closest to ink drop, softer toward palm)
-        prox_ink = np.clip(1.0 - (to_d - 140.0) / 480.0, 0.20, 1.0)
+        prox_ink = np.clip(1.0 - (to_d - 140.0 * s) / (480.0 * s), 0.20, 1.0)
 
         # Heavily smoothed subtle anatomical hint ONLY (0.10 weight — ZERO harsh dark shadow patches on fingertips!)
         lum_t = 0.299 * sub_rgb[..., 0] + 0.587 * sub_rgb[..., 1] + 0.114 * sub_rgb[..., 2]
         lum_sm = lum_t.copy()
-        for _ in range(11):
+        n_lum_t = int(round(11 * s * s))
+        for _ in range(n_lum_t):
             pl = np.pad(lum_sm, 1, mode='edge')
             lum_sm = (
                 pl[:-2, :-2] + pl[:-2, 1:-1] + pl[:-2, 2:]
@@ -976,7 +993,7 @@ def _paint_cel_character_pass(canvas, base_rgb, char_mask, brushes, sky, shot, i
         tip_line = np.array([0.092, 0.122, 0.222], dtype=np.float32)  # delicate Moebius contour line
 
         # Clean smooth directional shading flowing organically down each slender finger (ZERO hard horizontal knuckle bands!)
-        thin_t = np.clip((18.0 - dist_t) / 17.0, 0.0, 1.0)
+        thin_t = np.clip((18.0 * s - dist_t) / (17.0 * s), 0.0, 1.0)
         sh_t = 0.52 * prox_ink + 0.28 * (1.0 - fy_t) + 0.12 * thin_t + 0.08 * ln_t
         t_lo = np.clip((sh_t - 0.24) / 0.34, 0.0, 1.0)[..., None]
         t_hi = np.clip((sh_t - 0.56) / 0.28, 0.0, 1.0)[..., None]
@@ -985,7 +1002,7 @@ def _paint_cel_character_pass(canvas, base_rgb, char_mask, brushes, sky, shot, i
 
         # Smooth, luminous painterly cobalt-blue ink reflection rim strictly along the ink-facing upper-left edge of each finger!
         # (Softly feathered inward so ZERO dark crease behind the rim!)
-        rim_w_px = 5.5 + 7.5 * (facing_ink ** 1.05) * prox_ink
+        rim_w_px = (5.5 + 7.5 * (facing_ink ** 1.05) * prox_ink) * s
         rim_edge = np.clip((rim_w_px - dist_t) / np.maximum(rim_w_px, 1.0), 0.0, 1.0) ** 1.65
         rim_face = np.clip((facing_ink - 0.10) / 0.55, 0.0, 1.0)
         rk_t = np.clip(rim_edge * rim_face * (0.48 + 0.52 * prox_ink) * 0.88, 0.0, 0.88)
@@ -996,8 +1013,8 @@ def _paint_cel_character_pass(canvas, base_rgb, char_mask, brushes, sky, shot, i
         p_hand = get_paper_texture(H, W, state=b_state)[by0:by1, bx0:bx1]
         char_buf[local_mask] = np.clip(char_buf[local_mask] * (1.0 + 0.035 * p_hand[local_mask, None]), 0.06, 0.95)
 
-        # Delicate 1.4px Moebius contour line along shadowed back/right edge of fingers (never overwrites lit cobalt rim!)
-        shd_edge = local_mask & (dist_t <= 1.5) & (facing_ink < 0.22)
+        # Delicate 1.5*s px Moebius contour line along shadowed back/right edge of fingers (never overwrites lit cobalt rim!)
+        shd_edge = local_mask & (dist_t <= 1.5 * s) & (facing_ink < 0.22)
         char_buf[shd_edge] = char_buf[shd_edge] * 0.52 + tip_line[None, :] * 0.48
 
     # 3) 3D OBJECT-SPACE LOCKED SURFACE BRUSHSTROKES (Appendix 6.12: ONLY +-1px 3-state boil, ZERO swimming!)
@@ -1009,10 +1026,12 @@ def _paint_cel_character_pass(canvas, base_rgb, char_mask, brushes, sky, shot, i
     # 3-state deterministic +-1px hand-drawn line boil offsets (Appendix 6.12)
     boil_table = [(-0.8, -0.5), (0.9, -0.4), (-0.2, 0.8)]
     boil_dx, boil_dy = boil_table[int(b_state) % 3]
+    boil_dx *= s
+    boil_dy *= s
 
     # Round S2: On F1 wide panorama keep clean Moebius Cel planes (no muddy grey blotches on tiny shirt);
     # apply subtle locked cloth strokes only on closer overhead F4!
-    if is_lying_ground and (shot != "F1") and not is_f3a and cam_pos is not None and cam_R is not None and max(bw, bh) >= 64:
+    if is_lying_ground and (shot != "F1") and not is_f3a and cam_pos is not None and cam_R is not None and max(bw, bh) >= 64 * s:
         rng_obj = np.random.default_rng(20260404)
         obj_p0, obj_p1, obj_col, obj_hw, obj_bid = [], [], [], [], []
         shirt_tones = [
@@ -1059,11 +1078,11 @@ def _paint_cel_character_pass(canvas, base_rgb, char_mask, brushes, sky, shot, i
             sy0_l = float(oy0[k]) - by0 + boil_dy
             sx1_l = float(ox1[k]) - bx0 + boil_dx
             sy1_l = float(oy1[k]) - by0 + boil_dy
-            hw_px = float(np.clip(obj_hw[k] * f_px_o / max(oz0[k], 0.5), 1.6, 10.0))
+            hw_px = float(np.clip(obj_hw[k] * f_px_o / max(oz0[k], 0.5), 1.6 * s, 10.0 * s))
             bi = obj_bid[k] % len(flat_b)
             draw_curved_stroke(
                 char_buf, sx0_l, sy0_l, sx1_l, sy1_l,
-                (1.5 if k % 2 == 0 else -1.5), hw_px, flat_b[bi], obj_col[k], None, 0.34,
+                (1.5 * s if k % 2 == 0 else -1.5 * s), hw_px, flat_b[bi], obj_col[k], None, 0.34,
                 val_mod_tex=(flat_v[bi] if flat_v is not None else None), val_strength=0.04,
             )
 
@@ -1108,7 +1127,7 @@ def _paint_cel_character_pass(canvas, base_rgb, char_mask, brushes, sky, shot, i
                 char_buf,
                 fx0 * bw + boil_dx, fy0 * bh + boil_dy,
                 fx1 * bw + boil_dx, fy1 * bh + boil_dy,
-                sag_f, hw_f, b_arr[fi % len(b_arr)], col_f, None, alp_f,
+                sag_f * s, hw_f * s, b_arr[fi % len(b_arr)], col_f, None, alp_f,
                 val_mod_tex=(v_arr[fi % len(v_arr)] if v_arr is not None else None), val_strength=0.042,
             )
         # Clean up small quantized cool-grey triangle at ear/cheek beside dark hair (strictly above shirt collar!)
@@ -1142,12 +1161,12 @@ def _paint_cel_character_pass(canvas, base_rgb, char_mask, brushes, sky, shot, i
     #    - On F1 wide panorama: NEVER erode & slice through his thin legs/torso or cover his head!
     #      Only tuck a few short sunlit grass tips right along his bottom ground-contact edge!
     #    - On 05-04a overhead: Director prefers pure tonal/brush-thickness integration (ZERO pointed rim spikes!)
-    if is_lying_ground and not is_f3a and sid_c != "05-04a" and cam_pos is not None and cam_R is not None and min(bw, bh) >= 24:
+    if is_lying_ground and not is_f3a and sid_c != "05-04a" and cam_pos is not None and cam_R is not None and min(bw, bh) >= 24 * s:
         if shot == "F1":
             char_core = char_mask.copy()
             sub_c = char_mask[by0:by1, bx0:bx1]
             eroded = sub_c.copy()
-            for dy_e in (1, 2, 3):
+            for dy_e in range(1, int(round(3 * s)) + 1):
                 tmp = np.zeros_like(sub_c, dtype=bool)
                 tmp[:-dy_e, :] = sub_c[dy_e:, :]
                 eroded &= tmp
@@ -1156,7 +1175,7 @@ def _paint_cel_character_pass(canvas, base_rgb, char_mask, brushes, sky, shot, i
             char_core[by0:by1, bx0:bx1] = eroded
             n_rim = 16
         else:
-            rad_e = max(2, min(6, int(round(0.026 * min(bw, bh)))))
+            rad_e = max(int(round(2 * s)), min(int(round(6 * s)), int(round(0.026 * min(bw, bh)))))
             char_core = char_mask.copy()
             sub_c = char_mask[by0:by1, bx0:bx1]
             eroded = sub_c.copy()
@@ -1199,9 +1218,9 @@ def _paint_cel_character_pass(canvas, base_rgb, char_mask, brushes, sky, shot, i
             if gz0[gi] < 0.20 or gz1[gi] < 0.20:
                 continue
             L_g = math.hypot(float(gx1[gi] - gx0[gi]), float(gy1[gi] - gy0[gi]))
-            if L_g < 4.0 or L_g > 0.14 * H:
+            if L_g < 4.0 * s or L_g > 0.14 * H:
                 continue
-            hw_g = float(np.clip(0.018 * f_px_c / max(gz1[gi], 0.3), 2.2, 5.2))
+            hw_g = float(np.clip(0.018 * f_px_c / max(gz1[gi], 0.3), 2.2 * s, 5.2 * s))
             sag_g = L_g * (0.10 if (gi % 2 == 0) else -0.10)
             c_g0 = g_cols[1]
             c_g1 = g_cols[2]
@@ -1221,6 +1240,7 @@ def _draw_hollow_sunlit_rim(canvas, cam_pos, cam_R, focal_mm, sensor_w_mm, sky, 
     breaking up the concave olive shadow bed into a tactile 3D nest in grass (killing anti_10 flat oval puddle!).
     Always drawn strictly BEHIND char_mask so Amy's silhouette remains clean and crisp.
     """
+    s = float(H) / 720.0
     rng = np.random.default_rng(20260501)
     sweep_b = brushes["sweep"]
     sweep_v = brushes.get("sweep_val")
@@ -1278,9 +1298,9 @@ def _draw_hollow_sunlit_rim(canvas, cam_pos, cam_R, focal_mm, sensor_w_mm, sky, 
                 if sz_o[0] < 0.3 or sz_o[1] < 0.3:
                     continue
                 L_px_o = math.hypot(sx_o[1] - sx_o[0], sy_o[1] - sy_o[0])
-                if L_px_o < 6.0:
+                if L_px_o < 6.0 * s:
                     continue
-                hw_o = float(np.clip(0.115 * f_px_o / max(float(sz_o[0]), 0.5), 10.0, 30.0))
+                hw_o = float(np.clip(0.115 * f_px_o / max(float(sz_o[0]), 0.5), 10.0 * s, 30.0 * s))
                 # Deeper cool-olive shadow along left (West-facing concave wall) & central spine; softer toward right rise
                 is_deep_w = (u_x < 0.02)
                 col_o = c_nest_deep if is_deep_w else c_nest_mid
@@ -1311,9 +1331,9 @@ def _draw_hollow_sunlit_rim(canvas, cam_pos, cam_R, focal_mm, sensor_w_mm, sky, 
                 if sz_o[0] < 0.3 or sz_o[1] < 0.3:
                     continue
                 L_px_o = math.hypot(sx_o[1] - sx_o[0], sy_o[1] - sy_o[0])
-                if L_px_o < 5.0:
+                if L_px_o < 5.0 * s:
                     continue
-                hw_m = float(np.clip(0.048 * f_px_o / max(float(sz_o[0]), 0.5), 4.5, 13.0))
+                hw_m = float(np.clip(0.048 * f_px_o / max(float(sz_o[0]), 0.5), 4.5 * s, 13.0 * s))
                 col_m = c_nest_deep if (u_x < -0.05) else (c_nest_mid if (mk % 3 != 0) else c_meadow_m)
                 bi_f = (mk + h_i * 17) % len(flat_b_h)
                 draw_curved_stroke(
@@ -1344,9 +1364,9 @@ def _draw_hollow_sunlit_rim(canvas, cam_pos, cam_R, focal_mm, sensor_w_mm, sky, 
                 if sz_l[0] < 0.3 or sz_l[1] < 0.3:
                     continue
                 L_px_l = math.hypot(sx_l[1] - sx_l[0], sy_l[1] - sy_l[0])
-                if L_px_l < 6.0:
+                if L_px_l < 6.0 * s:
                     continue
-                hw_l = float(np.clip(0.088 * f_px_l / max(float(sz_l[0]), 0.5), 8.0, 24.0))
+                hw_l = float(np.clip(0.088 * f_px_l / max(float(sz_l[0]), 0.5), 8.0 * s, 24.0 * s))
                 # Gentle sunlit catch ONLY on right/east raised edge; soft shadow-olive lip on left/west edge!
                 is_sun_lip = (ca > 0.18)
                 col_l = c_rim_lit if (is_sun_lip and k % 2 == 0) else (c_rim_soft if is_sun_lip else c_nest_mid)
@@ -1370,7 +1390,7 @@ def _draw_hollow_sunlit_rim(canvas, cam_pos, cam_R, focal_mm, sensor_w_mm, sky, 
             if sz_d[0] < 0.3 or sz_d[1] < 0.3:
                 continue
             L_px_d = math.hypot(sx_d[1] - sx_d[0], sy_d[1] - sy_d[0])
-            hw_d = float(np.clip(0.082 * f_px_d / max(float(sz_d[0]), 0.5), 7.5, 22.0))
+            hw_d = float(np.clip(0.082 * f_px_d / max(float(sz_d[0]), 0.5), 7.5 * s, 22.0 * s))
             bi_d = (k + 3) % len(cloud_b_h)
             draw_curved_stroke(
                 canvas, float(sx_d[0]), float(sy_d[0]), float(sx_d[1]), float(sy_d[1]),
@@ -1384,11 +1404,13 @@ def _draw_hollow_sunlit_rim(canvas, cam_pos, cam_R, focal_mm, sensor_w_mm, sky, 
         #    Strictly behind char_mask -> immediately anchors Amy FLAT inside the tall grass (NEVER standing!)
         if char_mask is not None and np.any(char_mask):
             ys_c, xs_c = np.where(char_mask)
-            sh_ox, sh_oy = 7, 5
-            x_min = max(0, int(xs_c.min()) - 20)
-            x_max = min(W, int(xs_c.max()) + 28)
-            y_min = max(0, int(ys_c.min()) - 20)
-            y_max = min(H, int(ys_c.max()) + 28)
+            sh_ox, sh_oy = int(round(7 * s)), int(round(5 * s))
+            pad_ao_lo = int(round(20 * s))
+            pad_ao_hi = int(round(28 * s))
+            x_min = max(0, int(xs_c.min()) - pad_ao_lo)
+            x_max = min(W, int(xs_c.max()) + pad_ao_hi)
+            y_min = max(0, int(ys_c.min()) - pad_ao_lo)
+            y_max = min(H, int(ys_c.max()) + pad_ao_hi)
             sub_m = np.zeros((y_max - y_min, x_max - x_min), dtype=np.float32)
             src_y0 = max(0, y_min - sh_oy); src_y1 = min(H, y_max - sh_oy)
             src_x0 = max(0, x_min - sh_ox); src_x1 = min(W, x_max - sh_ox)
@@ -1396,7 +1418,7 @@ def _draw_hollow_sunlit_rim(canvas, cam_pos, cam_R, focal_mm, sensor_w_mm, sky, 
             dst_x0 = src_x0 + sh_ox - x_min; dst_x1 = src_x1 + sh_ox - x_min
             sub_m[dst_y0:dst_y1, dst_x0:dst_x1] = char_mask[src_y0:src_y1, src_x0:src_x1].astype(np.float32)
             sub_m = np.maximum(sub_m, char_mask[y_min:y_max, x_min:x_max].astype(np.float32) * 0.90)
-            for _ in range(4):
+            for _ in range(int(round(4 * s * s))):
                 p_m = np.pad(sub_m, 2, mode='edge')
                 sub_m = (
                     p_m[0:-4, 2:-2] + p_m[1:-3, 2:-2] + p_m[2:-2, 2:-2] + p_m[3:-1, 2:-2] + p_m[4:, 2:-2]
@@ -1485,12 +1507,12 @@ def _draw_hollow_sunlit_rim(canvas, cam_pos, cam_R, focal_mm, sensor_w_mm, sky, 
         if z0[i] < 0.25 or z1[i] < 0.25:
             continue
         sx0, sy0, sx1, sy1 = float(x0[i]), float(y0[i]), float(x1[i]), float(y1[i])
-        if max(sx0, sx1) < -80 or min(sx0, sx1) > W + 80 or max(sy0, sy1) < -80 or min(sy0, sy1) > H + 80:
+        if max(sx0, sx1) < -80 * s or min(sx0, sx1) > W + 80 * s or max(sy0, sy1) < -80 * s or min(sy0, sy1) > H + 80 * s:
             continue
         L_px = math.hypot(sx1 - sx0, sy1 - sy0)
-        if L_px < 4.0 or L_px > 0.26 * H:
+        if L_px < 4.0 * s or L_px > 0.26 * H:
             continue
-        hw_px = float(np.clip(0.5 * w_l[i] * f_px / max(float(zm[i]), 0.4), 3.0, 15.0))
+        hw_px = float(np.clip(0.5 * w_l[i] * f_px / max(float(zm[i]), 0.4), 3.0 * s, 15.0 * s))
         bi = bid_l[i] % len(sweep_b)
         kd = kind_l[i]
         if kd == 0:
@@ -2262,7 +2284,8 @@ def _compute_world_stroke_endpoints(anchors, frame_idx, wind_state, cloud_shift_
 def render_painterly_frame(cache_npz_path, anchors, brushes, params=None,
                            frame_idx=40, prev_cam=None, prev2_cam=None,
                            override_info=None, out_png=None,
-                           info_24=None, m_prof_24=None, floaters_24=None):
+                           info_24=None, m_prof_24=None, floaters_24=None,
+                           target_res=None):
     """Render one complete hand-painted frame from Blender info cache + world anchors!"""
     if params is None:
         params = DEFAULT_PARAMS
@@ -2272,7 +2295,7 @@ def render_painterly_frame(cache_npz_path, anchors, brushes, params=None,
         params = merged
 
     # Ensure anchors is an in-memory dict (NEVER index compressed NpzFile inside per-stroke loop -> 25x faster!)
-    if not isinstance(anchors, dict):
+    if anchors is not None and not isinstance(anchors, dict):
         anchors = {k: anchors[k] for k in anchors.files}
 
     if info_24 is not None:
@@ -2282,14 +2305,51 @@ def render_painterly_frame(cache_npz_path, anchors, brushes, params=None,
 
     # Handle neutral slate-grey placeholder frames (#525763 low-flash) cleanly
     if info.get("is_grey_placeholder", False):
-        cache = np.load(cache_npz_path) if cache_npz_path and os.path.exists(cache_npz_path) else None
-        H, W = (cache["base_rgb"].shape[:2]) if cache is not None else (720, 1280)
+        if target_res is not None:
+            W, H = int(target_res[0]), int(target_res[1])
+        else:
+            cache = np.load(cache_npz_path) if cache_npz_path and os.path.exists(cache_npz_path) else None
+            H, W = (cache["base_rgb"].shape[:2]) if cache is not None else (720, 1280)
         img_u8 = np.zeros((H, W, 3), dtype=np.uint8)
         img_u8[:, :, 0] = 82; img_u8[:, :, 1] = 87; img_u8[:, :, 2] = 99
         if out_png:
             os.makedirs(os.path.dirname(out_png), exist_ok=True)
             Image.fromarray(img_u8).save(out_png)
         return img_u8, {"ok": True, "placeholder": True}
+
+    # Current sky palette
+    sa, sb, sbl = info.get("sky_a", 1), info.get("sky_b", 1), info.get("sky_blend", 0.0)
+    sky = pal.get_sky(sa) if sbl <= 1e-4 else pal.blend_skies(sa, sb, sbl)
+    wind_state = info.get("wind_state", "gale")
+    abstraction = float(info.get("abstraction", 0.0))
+    cloud_speed = float(info.get("cloud_speed", 1.0))
+
+    # ------------------------------------------------------------------
+    # PURE-2D WIDE-ANGLE YUASA BG ANIMATION (05-01a, 05-01b, 05-02 strictly on 12fps twos!)
+    # Needs NO Blender cache when target_res=(W, H) is passed; flows straight into Pass D finishing & audit!
+    # ------------------------------------------------------------------
+    if override_info is None and info.get("shot_id") in ("05-01a", "05-01b", "05-02"):
+        if target_res is not None:
+            W, H = int(target_res[0]), int(target_res[1])
+        elif cache_npz_path and os.path.exists(cache_npz_path):
+            cache = np.load(cache_npz_path)
+            H, W = cache["base_rgb"].shape[:2]
+        else:
+            W, H = 1280, 720
+        f24_curr_y = int(info.get("frame_idx_24", frame_idx * 2))
+        if info.get("shot_id") in ("05-01a", "05-01b"):
+            import yuasa_opening as yo
+            canvas = yo.render_yuasa_opening_canvas(
+                W, H, sky, brushes, info["shot_id"], f24_curr_y,
+                draw_curved_stroke, draw_stamp,
+            )
+        else:
+            import yuasa_rolling_sky as yrs
+            canvas = yrs.render_rolling_sky_canvas(
+                W, H, sky, brushes, f24_curr_y, draw_curved_stroke, _sample_bilinear,
+            )
+        b_state_y = int(info.get("content_f12", frame_idx)) % 3
+        return _finish_and_save_canvas(canvas, H, W, b_state_y, params, False, int(info.get("content_f12", frame_idx)), out_png)
 
     cache = np.load(cache_npz_path)
     base_rgb = cache["base_rgb"].astype(np.float32) / 255.0
@@ -2300,13 +2360,7 @@ def render_painterly_frame(cache_npz_path, anchors, brushes, params=None,
     focal_mm = float(cache["focal_mm"])
     sensor_w_mm = float(cache["sensor_width_mm"])
     H, W = base_rgb.shape[:2]
-
-    # Current sky palette
-    sa, sb, sbl = info.get("sky_a", 1), info.get("sky_b", 1), info.get("sky_blend", 0.0)
-    sky = pal.get_sky(sa) if sbl <= 1e-4 else pal.blend_skies(sa, sb, sbl)
-    wind_state = info.get("wind_state", "gale")
-    abstraction = float(info.get("abstraction", 0.0))
-    cloud_speed = float(info.get("cloud_speed", 1.0))
+    s = float(H) / 720.0
 
     # Content frame stays strictly on 12fps TWOS (content_f12 = f24 // 2) even when camera moves on 1s @ 24fps!
     shot = info.get("shot", "F1")
@@ -2316,29 +2370,6 @@ def render_painterly_frame(cache_npz_path, anchors, brushes, params=None,
         eff_frame = info.get("freeze_ref_frame") if info.get("freeze_ref_frame") is not None else frame_idx
         if info.get("special_mode") == "f6_freeze":
             prev_cam = tm.get_camera_pose(322)
-
-    # ------------------------------------------------------------------
-    # ROUND S5f: PURE-2D WIDE-ANGLE YUASA BG ANIMATION (05-01a & 05-01b strictly on 12fps twos!)
-    # Bypasses rigid 3D pinhole mesh & 3D cloud parallax; flows straight into shared Pass D finishing & audit!
-    # ------------------------------------------------------------------
-    if override_info is None and info.get("shot_id") in ("05-01a", "05-01b"):
-        import yuasa_opening as yo
-        f24_curr_y = int(info.get("frame_idx_24", frame_idx * 2))
-        canvas = yo.render_yuasa_opening_canvas(
-            W, H, sky, brushes, info["shot_id"], f24_curr_y,
-            draw_curved_stroke, draw_stamp,
-        )
-        b_state_y = int(info.get("content_f12", frame_idx)) % 3
-        return _finish_and_save_canvas(canvas, H, W, b_state_y, params, False, int(info.get("content_f12", frame_idx)), out_png)
-
-    if override_info is None and info.get("shot_id") == "05-02":
-        import yuasa_rolling_sky as yrs
-        f24_curr_y = int(info.get("frame_idx_24", frame_idx * 2))
-        canvas = yrs.render_rolling_sky_canvas(
-            W, H, sky, brushes, f24_curr_y, draw_curved_stroke, _sample_bilinear,
-        )
-        b_state_y = int(info.get("content_f12", frame_idx)) % 3
-        return _finish_and_save_canvas(canvas, H, W, b_state_y, params, False, int(info.get("content_f12", frame_idx)), out_png)
 
     if override_info is None and info.get("shot_id") == "05-03a":
         import scene_05_03a_meadow as s3a
@@ -2379,13 +2410,13 @@ def render_painterly_frame(cache_npz_path, anchors, brushes, params=None,
             w4, h4 = max(16, W // 4), max(16, H // 4)
             m_sm = np.array(
                 Image.fromarray((g_m * 255.0).astype(np.uint8)).resize((w4, h4), Image.BILINEAR)
-                .filter(ImageFilter.GaussianBlur(radius=9.5)).resize((W, H), Image.BILINEAR),
+                .filter(ImageFilter.GaussianBlur(radius=9.5 * s)).resize((W, H), Image.BILINEAR),
                 dtype=np.float32
             ) / 255.0
             rgb_m = np.clip(ground_base * g_m[..., None] * 255.0, 0, 255).astype(np.uint8)
             rgb_sm = np.array(
                 Image.fromarray(rgb_m).resize((w4, h4), Image.BILINEAR)
-                .filter(ImageFilter.GaussianBlur(radius=9.5)).resize((W, H), Image.BILINEAR),
+                .filter(ImageFilter.GaussianBlur(radius=9.5 * s)).resize((W, H), Image.BILINEAR),
                 dtype=np.float32
             ) / 255.0
             soft_g = np.clip(rgb_sm / np.maximum(m_sm[..., None], 1e-3), 0.04, 0.94)
@@ -2453,8 +2484,8 @@ def render_painterly_frame(cache_npz_path, anchors, brushes, params=None,
         p_rc = p_root[clip_up] + t_clip[:, None] * (p_tip[clip_up] - p_root[clip_up])
         cx0, cy0, cz0, _ = project_points(p_rc, cam_pos, cam_R, focal_mm, sensor_w_mm, W, H)
         tx1, ty1 = sx1[clip_up], sy1[clip_up]
-        dx_c, dy_c = cx0 - tx1, np.maximum(cy0 - ty1, 18.0)
-        t_bot = np.clip((float(H) + 52.0 - ty1) / dy_c, 0.01, 4.5)
+        dx_c, dy_c = cx0 - tx1, np.maximum(cy0 - ty1, 18.0 * s)
+        t_bot = np.clip((float(H) + 52.0 * s - ty1) / dy_c, 0.01, 4.5)
         sx0[clip_up] = tx1 + dx_c * t_bot
         sy0[clip_up] = ty1 + dy_c * t_bot
         z0[clip_up] = np.maximum(cz0, 0.22)
@@ -2691,7 +2722,7 @@ def render_painterly_frame(cache_npz_path, anchors, brushes, params=None,
     for idx in sea_ids:
         x0, y0 = float(sx0[idx]), float(sy0[idx])
         x1, y1 = float(sx1[idx]), float(sy1[idx])
-        hw = float(np.clip(0.008 * H, 4.0, 10.0))
+        hw = float(np.clip(0.008 * H, 4.0 * s, 10.0 * s))
         b_tex = flat_brushes[int(anchors["brush_id"][idx]) % len(flat_brushes)]
         col = sky["sea_line"].astype(np.float32)
         draw_curved_stroke(sky_canvas, x0, y0, x1, y1, 0.0, hw, b_tex, col, None, 0.72)
@@ -3009,7 +3040,7 @@ def render_painterly_frame(cache_npz_path, anchors, brushes, params=None,
             if t == 3:
                 size_mul = 0.72 + 0.62 * (((anc_id * 1103515245) & 0xFF) / 255.0)
                 rad_px = float(anchors["width"][idx]) * f_px / max(z_d, 0.25) * 1.48 * size_mul
-                if rad_px < 2.2:
+                if rad_px < 2.2 * s:
                     continue
                 rad_px = min(rad_px, 0.038 * H)
                 rc_f = float(anchors["rand_color"][idx])
@@ -3216,7 +3247,7 @@ def render_painterly_frame(cache_npz_path, anchors, brushes, params=None,
                 # Gentle organic concentric-ripple + soft breeze flow around screen center (twin hollows)
                 rx_4, ry_4 = cx_4a - 0.50 * W, cy_4a - 0.50 * H
                 r_4 = math.hypot(rx_4, ry_4)
-                if r_4 > 35.0:
+                if r_4 > 35.0 * s:
                     # Blend gentle concentric ripple tangent with soft east-northeast aftermath breeze
                     ang_tan = math.atan2(ry_4, rx_4) + 0.5 * math.pi
                     ux_c = 0.55 * math.cos(ang_tan) + 0.45 * 0.94
@@ -3313,7 +3344,7 @@ def render_painterly_frame(cache_npz_path, anchors, brushes, params=None,
                     by_dir /= b_norm
 
                     obj_sz = max(L_nat, px_w, 0.035 * W if eff_abstraction > 0.35 else 0.0)
-                    tail_cap = min(max_tail_px, max(4.0, obj_sz * max_obj_frac))
+                    tail_cap = min(max_tail_px, max(4.0 * s, obj_sz * max_obj_frac))
                     raw_tail = loc_px * params["motion_tail_gain"] + eff_abstraction * max_tail_px * 0.85
                     tail_len = min(tail_cap, raw_tail)
                     total_len = L_nat + tail_len
@@ -3583,12 +3614,12 @@ def render_painterly_frame(cache_npz_path, anchors, brushes, params=None,
             if is_mac:
                 rad_px = float(np.clip(rad_px, 0.10 * H, 0.26 * H))
             elif shot == "F6" and fl["kind"] == "ink":
-                # Round S9d (Kills anti_08_starfield): bold painterly watercolor blot hierarchy (~11px far -> ~50px foreground!)
-                rad_px = float(np.clip(rad_px * 1.18, 7.6, 0.052 * H))
+                # Round S9d (Kills anti_08_starfield): bold painterly watercolor blot hierarchy (~11*s px far -> ~50*s px foreground!)
+                rad_px = float(np.clip(rad_px * 1.18, 7.6 * s, 0.052 * H))
             elif shot == "F6" and fl["kind"] == "petal":
-                rad_px = float(np.clip(rad_px, 6.5, 0.036 * H))
+                rad_px = float(np.clip(rad_px, 6.5 * s, 0.036 * H))
             else:
-                rad_px = float(np.clip(rad_px, 2.2, 0.046 * H))
+                rad_px = float(np.clip(rad_px, 2.2 * s, 0.046 * H))
 
             bi = int(fl["brush_id"]) % 10
             vel_px = math.hypot(dvx, dvy)
@@ -3601,7 +3632,7 @@ def render_painterly_frame(cache_npz_path, anchors, brushes, params=None,
                     # Round S9b: Authentic crisp wet-on-dry bottled-ink watercolor macro blotch on cold-press paper (05-06b & 05-06c)!
                     # ZERO Gaussian outer glow/halo, ZERO symmetric bullseye spotlight — matches 05-05a / 05-06a brush DNA!
                     r_mac = rad_px * (1.02 if info.get("special_mode") == "f6_ink_macro" else 0.72)
-                    pad_m = int(math.ceil(r_mac * 1.45)) + 6
+                    pad_m = int(math.ceil(r_mac * 1.45)) + int(round(6 * s))
                     mx0 = max(0, int(math.floor(fx)) - pad_m)
                     mx1 = min(W, int(math.ceil(fx)) + pad_m)
                     my0 = max(0, int(math.floor(fy)) - pad_m)
@@ -3627,10 +3658,10 @@ def render_painterly_frame(cache_npz_path, anchors, brushes, params=None,
                         uf_i = np.clip(0.5 * lx_m * 0.82 + 0.5, 0.0, 1.0)
                         vf_i = np.clip(0.5 * ly_m * 0.82 + 0.5, 0.0, 1.0)
                         swirl_v = _sample_bilinear(ink_vars[bi], uf_i, vf_i) if ink_vars is not None else np.zeros_like(lx_m)
-                        # Crisp ~2.2px wet-on-dry paper-tooth edge (broken naturally by paper valleys — ZERO 13px halo!)
+                        # Crisp ~2.2*s px wet-on-dry paper-tooth edge (broken naturally by paper valleys — ZERO 13px halo!)
                         edge_tooth = 0.036 * paper_p + 0.028 * swirl_v
                         rm_px = (rad_sup / wob + edge_tooth - 0.96) * r_mac
-                        a_m = np.clip((0.8 - rm_px) / 2.2, 0.0, 1.0).astype(np.float32)
+                        a_m = np.clip((0.8 * s - rm_px) / (2.2 * s), 0.0, 1.0).astype(np.float32)
 
                         # Asymmetric bottled-ink pigment pooling: lighter translucent wash upper-left -> rich settled ultramarine lower-right!
                         r_n = np.clip(rad_sup / wob, 0.0, 1.15)
@@ -3659,7 +3690,7 @@ def render_painterly_frame(cache_npz_path, anchors, brushes, params=None,
                 #      (slow hovering drifters get tiny subtle dabs; brisker weaving drops pull graceful tilted strokes!)
                 #   2) Irregular rotated organic watercolor ink blot via house ink_alpha right at leading head
                 use_streak = (
-                    not is_mac and shot == "F6" and vel_px > 0.4
+                    not is_mac and shot == "F6" and vel_px > 0.4 * s
                 )
                 if use_streak:
                     ux_b, uy_b = -dvx / (vel_px + 1e-5), -dvy / (vel_px + 1e-5)
@@ -3671,7 +3702,7 @@ def render_painterly_frame(cache_npz_path, anchors, brushes, params=None,
                     cy_s = fy + 0.66 * rx_s * uy_b
                     tail_col = (0.82 * c_b + 0.18 * c_r).astype(np.float32)
                     bd_v = broad_drag_vals[bi] if broad_drag_vals is not None else None
-                    alp_t = float(np.clip((0.40 + 0.28 * v_boost_s) * (1.0 if rad_px >= 12.0 else 0.86), 0.34, 0.68))
+                    alp_t = float(np.clip((0.40 + 0.28 * v_boost_s) * (1.0 if rad_px >= 12.0 * s else 0.86), 0.34, 0.68))
                     draw_stamp(canvas, cx_s, cy_s, rx_s, ry_s, ang_s,
                                broad_drag[bi], tail_col,
                                edge_tex=None, col_edge=None, alpha_scale=alp_t,
@@ -3680,26 +3711,26 @@ def render_painterly_frame(cache_npz_path, anchors, brushes, params=None,
                     i_rng = np.random.default_rng(fid_h * 19 + 3)
                     asp_i = float(i_rng.uniform(0.90, 1.12))
                     v_t = ink_vars[bi] if ink_vars is not None else None
-                    alp_d = 0.96 if rad_px >= 12.0 else 0.91
+                    alp_d = 0.96 if rad_px >= 12.0 * s else 0.91
                     draw_stamp(canvas, fx, fy, rad_px * asp_i, rad_px / asp_i, fl["rot_rad"],
                                brushes["ink_alpha"][bi], c_b,
                                edge_tex=brushes["ink_edge"][bi], col_edge=c_r, alpha_scale=alp_d,
                                val_tex=v_t, val_strength=0.34)
                 else:
                     if shot == "F5" and not is_mac:
-                        rad_use = float(np.clip(rad_px * (1.40 if rad_px >= 9.0 else 1.18), 2.4, 0.052 * H))
+                        rad_use = float(np.clip(rad_px * (1.40 if rad_px >= 9.0 * s else 1.18), 2.4 * s, 0.052 * H))
                     else:
                         rad_use = rad_px
                     rx_d, ry_d, ang_d = rad_use, rad_use, fl["rot_rad"]
                     if not is_mac and shot != "F6" and cam_spd_w > 0.015 and params["enable_motion_stretch"]:
                         cu, cv, cloc = eval_camera_field_at(fx, fy, m_prof, W, H, is_sky=False)
-                        if cloc > 2.0:
+                        if cloc > 2.0 * s:
                             extra = min(max_tail_px * 0.45, rad_use * max_obj_frac * 0.65, cloc * 0.12)
                             rx_d = rad_use + extra
                             ry_d = rad_use * 0.94
                             ang_d = math.atan2(cv, cu)
                     v_t = ink_vars[bi] if ink_vars is not None else None
-                    alp_d = 0.95 if (is_mac or rad_use >= 14.0) else 0.88
+                    alp_d = 0.95 if (is_mac or rad_use >= 14.0 * s) else 0.88
                     draw_stamp(canvas, fx, fy, rx_d, ry_d, ang_d,
                                brushes["ink_alpha"][bi], c_b,
                                edge_tex=brushes["ink_edge"][bi], col_edge=c_r, alpha_scale=alp_d,
@@ -3708,11 +3739,11 @@ def render_painterly_frame(cache_npz_path, anchors, brushes, params=None,
                 if is_mac and info.get("special_mode") == "f5_petal_macro":
                     # Round S9b: Authentic hand-painted gouache macro white wildflower petal on 05-05b!
                     # Built with real house flat/sweep gouache strokes + real cold-press paper texture (ZERO stem stub, ZERO plaid grid!)
-                    L_mp = 0.255 * H  # ~184px half-length -> graceful delicate floating wildflower petal
+                    L_mp = 0.255 * H  # ~184*s px half-length -> graceful delicate floating wildflower petal
                     W_mp = L_mp * 0.38
                     th_m = fl["rot_rad"]
                     ca_m, sa_m = math.cos(th_m), math.sin(th_m)
-                    pbox = int(math.ceil(L_mp * 1.45)) + 10
+                    pbox = int(math.ceil(L_mp * 1.45)) + int(round(10 * s))
                     px0 = max(0, int(math.floor(fx)) - pbox)
                     px1 = min(W, int(math.ceil(fx)) + pbox)
                     py0 = max(0, int(math.floor(fy)) - pbox)
@@ -3732,8 +3763,8 @@ def render_painterly_frame(cache_npz_path, anchors, brushes, params=None,
                         hw_p = (np.maximum(u_s, 0.0) ** 0.66) * (np.maximum(1.0 - u_s, 0.0) ** 0.46) * 2.42 * asym
                         paper_pt = get_paper_texture(H, W, state=b_state)[py0:py1, px0:px1]
                         in_p = (u01 > 0.0) & (u01 < 1.0)
-                        sdf_p = (np.abs(v_c) - hw_p) * W_mp + paper_pt * 1.4
-                        a_p = np.where(in_p, np.clip((0.9 - sdf_p) / 2.1, 0.0, 1.0), 0.0).astype(np.float32)
+                        sdf_p = (np.abs(v_c) - hw_p) * W_mp + paper_pt * (1.4 * s)
+                        a_p = np.where(in_p, np.clip((0.9 * s - sdf_p) / (2.1 * s), 0.0, 1.0), 0.0).astype(np.float32)
                         a_p *= np.clip(u01 / 0.025, 0.0, 1.0) * np.clip((1.0 - u01) / 0.028, 0.0, 1.0)
 
                         # Paint interior with genuine layered gouache brushwork (house flat & sweep brushes!)
@@ -3766,7 +3797,7 @@ def render_painterly_frame(cache_npz_path, anchors, brushes, params=None,
                             b_idx = (si_p + b_state) % len(flat_brushes)
                             bt_p = flat_brushes[b_idx] if use_fl_p else sweep_brushes[b_idx]
                             vt_p = (flat_vals[b_idx] if flat_vals is not None else None) if use_fl_p else (sweep_vals[b_idx] if sweep_vals is not None else None)
-                            draw_curved_stroke(pet_buf, sx0_p, sy0_p, sx1_p, sy1_p, sg_m, hw_m, bt_p, col_s, None, alp_s,
+                            draw_curved_stroke(pet_buf, sx0_p, sy0_p, sx1_p, sy1_p, sg_m * s, hw_m * s, bt_p, col_s, None, alp_s,
                                                val_mod_tex=vt_p, val_strength=0.075)
 
                         pet_buf = np.clip(pet_buf * (1.0 + 0.055 * paper_pt[..., None]), 0.06, 0.95)

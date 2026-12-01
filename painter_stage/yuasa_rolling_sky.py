@@ -62,7 +62,7 @@ def _static02_palette():
     }
 
 
-def _get_rolling_sky_dynamics(draw_idx):
+def _get_rolling_sky_dynamics(draw_idx, s=1.0):
     """Director-directed FAST-TO-SLOW Ease-Out Whip-Roll (先快后慢!) across 22 sheets (44f @ 24fps):
       - Launches fast & exhilarating (~16.0 deg/sheet!) right on Beat 8 hard cut;
       - Eases smoothly & organically slower (~11.6 -> 7.7 -> 4.1 -> 1.6 deg/sheet) into dreamlike dizziness
@@ -73,8 +73,8 @@ def _get_rolling_sky_dynamics(draw_idx):
     roll_deg = -168.0 * ease_fast_slow
     omega_rel = (0.20 + 0.80 * 2.25 * ((1.0 - u) ** 1.25)) / 0.93
     drift_amp = (1.0 - u) ** 1.35
-    cx_off = 24.0 * drift_amp * math.cos(math.radians(roll_deg) * 1.1)
-    cy_off = 18.0 * drift_amp * math.sin(math.radians(roll_deg) * 1.1)
+    cx_off = 24.0 * drift_amp * math.cos(math.radians(roll_deg) * 1.1) * s
+    cy_off = 18.0 * drift_amp * math.sin(math.radians(roll_deg) * 1.1) * s
     return roll_deg, math.radians(roll_deg), omega_rel, cx_off, cy_off
 
 
@@ -83,6 +83,7 @@ def _paint_painterly_sky(canvas, W, H, P, brushes, draw_curved_stroke_fn, roll_r
     """Paint loose, broad, interlocking hand-brushed gouache sky planes (ZERO vinyl-record bullseye rings!)
     mixed with subtle velocity-coupled swirl arcs during the fast launch!
     """
+    s = float(H) / 720.0
     flat_b = brushes["flat"]
     flat_v = brushes.get("flat_val")
     cloud_b = brushes.get("cloud", flat_b)
@@ -110,20 +111,20 @@ def _paint_painterly_sky(canvas, W, H, P, brushes, draw_curved_stroke_fn, roll_r
         ly = float(rng_sky.uniform(-0.78 * W, 0.78 * W))
         sx = cx + lx * ca_r - ly * sa_r
         sy = cy + lx * sa_r + ly * ca_r
-        if sx < -240 or sx > W + 240 or sy < -240 or sy > H + 240:
+        if sx < -240 * s or sx > W + 240 * s or sy < -240 * s or sy > H + 240 * s:
             continue
         # Organic broad brush angle following loose sky swirl + generous +-28 deg painterly freedom!
         th_tang = math.atan2(sy - cy, sx - cx) + 0.5 * math.pi + float(rng_sky.uniform(-0.48, 0.48))
-        span_p = float(rng_sky.uniform(240.0, 480.0)) * (0.88 + 0.14 * min(omega_rel, 2.0))
+        span_p = float(rng_sky.uniform(240.0, 480.0)) * (0.88 + 0.14 * min(omega_rel, 2.0)) * s
         dx_p, dy_p = 0.5 * span_p * math.cos(th_tang), 0.5 * span_p * math.sin(th_tang)
         p0 = (sx - dx_p, sy - dy_p)
-        pm = (sx + float(rng_sky.uniform(-18.0, 18.0)), sy + float(rng_sky.uniform(-18.0, 18.0)))
+        pm = (sx + float(rng_sky.uniform(-18.0, 18.0)) * s, sy + float(rng_sky.uniform(-18.0, 18.0)) * s)
         p1 = (sx + dx_p, sy + dy_p)
         tone_p = float(rng_sky.uniform(-1.0, 1.0))
         col_p = np.clip((0.5 * c_ctr + 0.5 * c_rim) * (1.0 + 0.050 * tone_p), 0.18, 0.94).astype(np.float32)
         bi = int(rng_b.integers(0, len(cloud_b)))
         _draw_arc_3pt(
-            canvas, p0, pm, p1, float(rng_sky.uniform(52.0, 96.0)), cloud_b[bi], col_p, None,
+            canvas, p0, pm, p1, float(rng_sky.uniform(52.0, 96.0)) * s, cloud_b[bi], col_p, None,
             float(rng_sky.uniform(0.26, 0.42)), draw_curved_stroke_fn,
             v_tex=(cloud_v[bi] if cloud_v is not None else None), v_str=0.036,
         )
@@ -133,9 +134,9 @@ def _paint_painterly_sky(canvas, W, H, P, brushes, draw_curved_stroke_fn, roll_r
         u_rad = (si + float(rng_sky.uniform(0.05, 0.95))) / 42.0
         r_px = (0.14 * H) + (u_rad ** 0.92) * (0.72 * W)
         th_base = float(rng_sky.uniform(0.0, 2.0 * math.pi))
-        arc_span = float(np.clip(rng_sky.uniform(200.0, 420.0) * vel_arc_mul / max(r_px, 120.0), 0.28, 1.25))
-        ox_loc = float(rng_sky.uniform(-120.0, 120.0))
-        oy_loc = float(rng_sky.uniform(-100.0, 100.0))
+        arc_span = float(np.clip(rng_sky.uniform(200.0, 420.0) * s * vel_arc_mul / max(r_px, 120.0 * s), 0.28, 1.25))
+        ox_loc = float(rng_sky.uniform(-120.0, 120.0)) * s
+        oy_loc = float(rng_sky.uniform(-100.0, 100.0)) * s
         cx_s = cx + ox_loc * ca_r - oy_loc * sa_r
         cy_s = cy + ox_loc * sa_r + oy_loc * ca_r
         tone_s = float(rng_sky.uniform(-1.0, 1.0))
@@ -144,7 +145,7 @@ def _paint_painterly_sky(canvas, W, H, P, brushes, draw_curved_stroke_fn, roll_r
         bi = int(rng_b.integers(0, len(cloud_b)))
         _draw_circular_arc(
             canvas, cx_s, cy_s, r_px, th_c - 0.5 * arc_span, th_c + 0.5 * arc_span,
-            float(rng_sky.uniform(36.0, 74.0)), cloud_b[bi], col_s, None,
+            float(rng_sky.uniform(36.0, 74.0)) * s, cloud_b[bi], col_s, None,
             float(rng_sky.uniform(0.24, 0.44)) * float(np.clip(0.65 + 0.30 * omega_rel, 0.65, 1.15)),
             draw_curved_stroke_fn, v_tex=(cloud_v[bi] if cloud_v is not None else None), v_str=0.036,
         )
@@ -153,6 +154,7 @@ def _paint_painterly_sky(canvas, W, H, P, brushes, draw_curved_stroke_fn, roll_r
 def _paint_billowy_static02_clouds(canvas, W, H, P, brushes, draw_curved_stroke_fn, roll_rad, draw_idx,
                                    omega_rel=1.0, cx_off=0.0, cy_off=0.0):
     """Paint 3 organic billowing clouds with UNIFIED SUNLIGHT SHADOWS & ONE-SIDED TRAILING-ONLY DRY-BRUSH ARCS!"""
+    s = float(H) / 720.0
     cloud_b = brushes.get("cloud", brushes["flat"])
     cloud_v = brushes.get("cloud_val", brushes.get("flat_val"))
     broad_b = brushes.get("broad_drag", cloud_b)
@@ -185,7 +187,7 @@ def _paint_billowy_static02_clouds(canvas, W, H, P, brushes, draw_curved_stroke_
         rng_skel = np.random.default_rng(cseed * 137 + 23)
         rng_c = np.random.default_rng(cseed * 97 + draw_idx * 4099)
 
-        r_mid_b = r_mid + float(rng_c.uniform(-2.2, 2.2))
+        r_mid_b = r_mid + float(rng_c.uniform(-2.2, 2.2)) * s
         th_c_b = th_c + float(rng_c.uniform(-0.008, 0.008))
 
         def _billow_env(u_a):
@@ -203,9 +205,9 @@ def _paint_billowy_static02_clouds(canvas, W, H, P, brushes, draw_curved_stroke_
             env_s = max(0.16, _billow_env(u_s))
             th_s = th_c_b + u_s * half_arc
             v_r = float(rng_skel.uniform(-0.34, 0.22)) * env_s
-            r_s = max(14.0, r_mid_b + v_r * thick_px)
+            r_s = max(14.0 * s, r_mid_b + v_r * thick_px)
             d_arc = half_arc * float(rng_skel.uniform(0.18, 0.36)) * max(0.30, 1.0 - 0.42 * abs(u_s))
-            hw_s = float(np.clip(thick_px * float(rng_c.uniform(0.18, 0.30)) * (0.62 + 0.38 * env_s), 10.0, 34.0))
+            hw_s = float(np.clip(thick_px * float(rng_c.uniform(0.18, 0.30)) * (0.62 + 0.38 * env_s), 10.0 * s, 34.0 * s))
             bi = int(rng_c.integers(0, len(cloud_b)))
             col_s = np.clip(c_shd * float(rng_c.uniform(0.98, 1.02)), 0.16, 0.94).astype(np.float32)
             _draw_circular_arc(
@@ -219,14 +221,14 @@ def _paint_billowy_static02_clouds(canvas, W, H, P, brushes, draw_curved_stroke_
             u_l = float(rng_skel.uniform(-0.82, 0.82)) + float(rng_c.uniform(-0.025, 0.025))
             env = max(0.16, _billow_env(u_l))
             v_r = float(rng_skel.uniform(-0.46, 0.26)) * env
-            r_l = max(14.0, r_mid_b + v_r * thick_px + float(rng_c.uniform(-2.2, 2.2)))
+            r_l = max(14.0 * s, r_mid_b + v_r * thick_px + float(rng_c.uniform(-2.2, 2.2)) * s)
             th_l = th_c_b + u_l * half_arc
             taper_u = max(0.28, 1.0 - 0.46 * abs(u_l))
             d_arc = half_arc * float(rng_skel.uniform(0.16, 0.36)) * taper_u
-            hw_px = float(np.clip(thick_px * float(rng_c.uniform(0.20, 0.36)) * (0.60 + 0.42 * env), 11.0, 40.0))
+            hw_px = float(np.clip(thick_px * float(rng_c.uniform(0.20, 0.36)) * (0.60 + 0.42 * env), 11.0 * s, 40.0 * s))
             bi = int(rng_c.integers(0, len(cloud_b)))
             col_l = np.clip(c_lit * float(rng_c.uniform(0.985, 1.012)), 0.16, 0.955).astype(np.float32)
-            r_puff = -float(rng_skel.uniform(2.0, 8.0)) * env
+            r_puff = -float(rng_skel.uniform(2.0, 8.0)) * env * s
             _draw_circular_arc(
                 canvas, cx, cy, r_l, th_l - d_arc, th_l + d_arc, hw_px, cloud_b[bi],
                 col_l, None, 0.94, draw_curved_stroke_fn,
@@ -242,7 +244,7 @@ def _paint_billowy_static02_clouds(canvas, W, H, P, brushes, draw_curved_stroke_
             th_start = th_c_b + half_arc * float(rng_skel.uniform(0.28, 0.72))
             arc_w = math.radians(float(rng_skel.uniform(14.0, 30.0)) * trail_mul)
             th_end = th_start + arc_w
-            hw_w = float(rng_skel.uniform(5.5, 13.5))
+            hw_w = float(rng_skel.uniform(5.5, 13.5)) * s
             bi = (wi * 3 + cseed + draw_idx // 3) % len(broad_b)
             alp_w = float(np.clip(rng_skel.uniform(0.36, 0.66) * trail_alp_mul, 0.24, 0.78))
             _draw_circular_arc(
@@ -260,6 +262,7 @@ def _paint_supple_static02_grass(canvas, W, H, P, brushes, draw_curved_stroke_fn
     - Pure tapered sweep_b + feathery broad_drag tips (ZERO blunt square flat_b tips!)
     - Direct organic sag curvature so every blade reads as supple living summer grass!
     """
+    s = float(H) / 720.0
     sweep_b = brushes["sweep"]
     sweep_v = brushes.get("sweep_val")
     broad_b = brushes.get("broad_drag", sweep_b)
@@ -313,8 +316,8 @@ def _paint_supple_static02_grass(canvas, W, H, P, brushes, draw_curved_stroke_fn
                     r_root = float(rng_c.uniform(0.76, 1.08)) * H
                     r_tip = float(rng_c.uniform(r_in_H - 0.07, r_in_H + 0.10)) * H
                 r_tip = float(np.clip(r_tip, 0.365 * H, 0.78 * H))
-                if r_root <= r_tip + 90.0:
-                    r_root = r_tip + float(rng_c.uniform(115.0, 220.0))
+                if r_root <= r_tip + 90.0 * s:
+                    r_root = r_tip + float(rng_c.uniform(115.0, 220.0)) * s
 
                 gale = (
                     0.55 * math.sin(4.0 * t_phys - tuft_phase + 0.25 * ci)
@@ -332,12 +335,12 @@ def _paint_supple_static02_grass(canvas, W, H, P, brushes, draw_curved_stroke_fn
                 xt = cx + r_tip * math.cos(th_tip)
                 yt = cy + r_tip * math.sin(th_tip)
 
-                if (min(xr, xt) > W + 75 or max(xr, xt) < -75
-                        or min(yr, yt) > H + 75 or max(yr, yt) < -75):
+                if (min(xr, xt) > W + 75 * s or max(xr, xt) < -75 * s
+                        or min(yr, yt) > H + 75 * s or max(yr, yt) < -75 * s):
                     continue
 
                 L_bl = math.hypot(xt - xr, yt - yr)
-                if L_bl < 20.0:
+                if L_bl < 20.0 * s:
                     continue
 
                 # DIRECT supple Bezier sag -> unmistakable organic curved summer grass (NOT straight chords!)
@@ -347,21 +350,21 @@ def _paint_supple_static02_grass(canvas, W, H, P, brushes, draw_curved_stroke_fn
                 if layer_idx == 0:
                     c0, c1 = c_deep, c_mid
                     b_arr, v_arr = sweep_b, sweep_v
-                    hw_px = float(rng_c.uniform(10.5, 17.5))
+                    hw_px = float(rng_c.uniform(10.5, 17.5)) * s
                     alp = 0.97
                 elif layer_idx == 1:
                     c0, c1 = c_mid, c_lit
                     use_br = ((bi % 5) == 0)
                     b_arr = broad_b if use_br else sweep_b
                     v_arr = broad_v if use_br else sweep_v
-                    hw_px = float(rng_c.uniform(6.4, 11.2))
+                    hw_px = float(rng_c.uniform(6.4, 11.2)) * s
                     alp = 0.76 if use_br else 0.96
                 else:
                     c0, c1 = c_lit, c_sun
                     use_br = ((bi % 3) == 0)
                     b_arr = broad_b if use_br else sweep_b
                     v_arr = broad_v if use_br else sweep_v
-                    hw_px = float(rng_c.uniform(3.8, 7.2))
+                    hw_px = float(rng_c.uniform(3.8, 7.2)) * s
                     alp = 0.74 if use_br else 0.95
 
                 b_id = (layer_idx * 17 + ci * 7 + bi * 3) % len(b_arr)
@@ -377,8 +380,9 @@ def render_rolling_sky_canvas(W, H, sky, brushes, f24_idx, draw_curved_stroke_fn
     """Entry point for Pure-2D Hand-Drawn Rolling Sky on 05-02 (f24 = 88..131, strictly on 12fps twos!)."""
     canvas = np.zeros((H, W, 3), dtype=np.float32)
     P = _static02_palette()
+    s = float(H) / 720.0
     draw_idx = int(np.clip((f24_idx - 88) // 2, 0, 21))
-    roll_deg, roll_rad, omega_rel, cx_off, cy_off = _get_rolling_sky_dynamics(draw_idx)
+    roll_deg, roll_rad, omega_rel, cx_off, cy_off = _get_rolling_sky_dynamics(draw_idx, s=s)
 
     _paint_painterly_sky(canvas, W, H, P, brushes, draw_curved_stroke_fn, roll_rad, draw_idx, omega_rel, cx_off, cy_off)
     _paint_billowy_static02_clouds(canvas, W, H, P, brushes, draw_curved_stroke_fn, roll_rad, draw_idx, omega_rel, cx_off, cy_off)
