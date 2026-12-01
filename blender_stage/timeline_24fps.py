@@ -31,7 +31,7 @@ SHOTS_24 = [
     ("05-01a", "F1",   0,  22, False, "f1a_yuasa_dive",    0.0,  2.0),  # 22f = 11 sheets @ 12fps on-2s (-0.15f @ Beat 2)
     ("05-01b", "F1",  22,  66, False, "f1b_yuasa_meadow",  2.0,  6.0),  # 44f = 22 sheets @ 12fps on-2s (-0.46f @ Beat 6)
     ("05-01c", "F1",  66,  88, False, "f1c_still_diss",    6.0,  8.0),  # 22f (-0.62f @ Beat 8) — LOCKED BY DIRECTOR!
-    ("05-02",  "F2",  88, 132, True,  "f2_roll_accel",     8.0, 12.0),  # 44f (-0.92f @ Beat 12)
+    ("05-02",  "F2",  88, 132, False, "f2_roll_const",     8.0, 12.0),  # 44f = 22 sheets @ 12fps on-2s (-0.92f @ Beat 12)
     ("05-03a", "F3", 132, 156, False, "f3a_still_petal",  12.0, 14.0),  # 24f (+0.92f @ Beat 14)
     ("05-03b", "F3", 156, 178, False, "f3b_hat_hold",     14.0, 16.0),  # 22f (+0.77f @ Beat 16)
     ("05-04a", "F4", 178, 276, True,  "f4a_ascent",       16.0, 25.0),  # 98f (-0.92f @ Beat 25)
@@ -131,35 +131,14 @@ def get_shot_info_24(f24: int, cut_overrides=None) -> dict:
         abstraction = 0.0
 
     elif shot_id == "05-02":
-        # Upward grass-framed sky rotating smoothly on 1s (max 4.23 deg/f <= 5 deg), carrying speed into Beat 12!
+        # Pure-2D on-2s fast-to-slow ease-out rolling sky (r06j — LOCKED BY DIRECTOR! Pure hard cuts, ZERO pre-cut dissolve/wipe!)
         wind_state = "gale"
         abstraction = 0.0
-        # Resolve cleanly out of F1c eastward dissolve on first 2 frames (ZERO F1c pixels!)
-        if ov.get("cut3_f1c_f2", "A") == "A" and (f24 - fs) < 2:
-            abstraction = 0.42
-        # Candidate A (节拍撞停 #2): peak rotational streaks on last 2 frames right into Beat 12!
-        if ov.get("cut4_f2_f3a", "A") == "A":
-            if (fe - f24) <= 2:
-                abstraction = 0.76
-            elif (fe - f24) <= 4:
-                abstraction = 0.50
-        else:
-            # Candidate B (一笔扫过): dry-brush wipe over last 4 frames before Beat 12
-            rem = fe - f24
-            if rem <= 4:
-                step = (4 - rem) // 2
-                wipe_spec = {"target_f24": 132, "progress": 0.42 if step == 0 else 0.84, "dir_x": -1.0, "seed": 212}
 
     elif shot_id == "05-03a":
-        # 100% STILL, ZERO ROLL crisp shoulder/collar + hovering white petal (Anchor 3 at f24=138)!
+        # 100% STILL, ZERO ROLL crisp shoulder/collar + hovering white petal (Anchor 3 at f24=138)! Pure hard cut!
         wind_state = "stopped"
         abstraction = 0.0
-        # Candidate A (一笔扫过 #1): single bold dry-brush stroke in F3b sunlit color sweeps across last 6f (3 x 2f steps)!
-        if ov.get("cut5_f3a_f3b", "A") == "A":
-            rem = fe - eff_cam_f24  # 6, 4, 2
-            if rem <= 6:
-                prog = {6: 0.30, 4: 0.66, 2: 0.94}.get(rem, 0.0)
-                wipe_spec = {"target_f24": 156, "progress": prog, "dir_x": -1.0, "seed": 314}
 
     elif shot_id == "05-03b":
         # 100% STILL crisp low camera showing Cel white pleated skirt & straw hat with cream ribbon!

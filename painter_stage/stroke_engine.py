@@ -1882,6 +1882,15 @@ def render_painterly_frame(cache_npz_path, anchors, brushes, params=None,
         b_state_y = int(info.get("content_f12", frame_idx)) % 3
         return _finish_and_save_canvas(canvas, H, W, b_state_y, params, False, int(info.get("content_f12", frame_idx)), out_png)
 
+    if override_info is None and info.get("shot_id") == "05-02":
+        import yuasa_rolling_sky as yrs
+        f24_curr_y = int(info.get("frame_idx_24", frame_idx * 2))
+        canvas = yrs.render_rolling_sky_canvas(
+            W, H, sky, brushes, f24_curr_y, draw_curved_stroke, _sample_bilinear,
+        )
+        b_state_y = int(info.get("content_f12", frame_idx)) % 3
+        return _finish_and_save_canvas(canvas, H, W, b_state_y, params, False, int(info.get("content_f12", frame_idx)), out_png)
+
     # ------------------------------------------------------------------
     # LAYER 0: CANVAS BASE & CHARACTER BLOCKOUT MASK (obj_id == 9, Item 6)
     # ------------------------------------------------------------------
