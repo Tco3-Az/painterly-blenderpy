@@ -590,14 +590,193 @@ def set_blockout_visibility_for_frame(frame_idx: int, mode: str = "frames"):
                 obj.location = hand_shift
 
 
+_LIVE_F4B_RIG = None  # Cached (arm_obj, mesh_obj, base_mat_world, cam_basis) inside current Blender session
+
+
+def _ensure_live_f4b_hand_rig():
+    """Lazy-load live 17-bone articulated hand rig (forearm + hand + 15 finger phalanges) for 05-04b!
+    Reuses Amy_F4_RaisedArm's backlit material & pass_index=9 while hiding the rigid baked mesh.
+    """
+    global _LIVE_F4B_RIG
+    if _LIVE_F4B_RIG is not None:
+        arm_c, mesh_c, base_M, basis = _LIVE_F4B_RIG
+        if arm_c.name in bpy.data.objects and mesh_c.name in bpy.data.objects:
+            return _LIVE_F4B_RIG
+
+    meshes, arm = _import_glb_clean(HAND_GLB, "_live_f4b_hand")
+    assert len(meshes) >= 1 and arm is not None, "Failed to import live blender_studio_hand_cc0.glb"
+    m_obj = meshes[0]
+    m_obj.pass_index = 9
+
+    # Assign crisp distinct 3D materials strictly by bind-pose wrist height (forearm z < 0.76 -> white cotton cuff,
+    # hand & fingers z >= 0.76 -> backlit pale male skin!) so cuff stays 100% 3D-locked at EVERY wrist angle!
+    mat_skin_live = bpy.data.materials.get("Mat_Cel_AmyHandBacklit")
+    if mat_skin_live is None:
+        old_arm = bpy.data.objects.get("Amy_F4_RaisedArm")
+        mat_skin_live = (
+            old_arm.data.materials[0]
+            if (old_arm and len(old_arm.data.materials) > 0)
+            else make_grey_blockout_material(
+                "Blockout_Amy_HandLive",
+                c_bright=(0.88, 0.84, 0.79),
+                c_mid=(0.68, 0.65, 0.64),
+                c_dark=(0.45, 0.46, 0.52),
+                sun_dir=np.array([-0.55, -0.35, -0.75], dtype=np.float32),
+            )
+        )
+    mat_cuff_live = bpy.data.materials.get("Blockout_Amy_LiveCuff")
+    if mat_cuff_live is None:
+        # Distinct cool-blue ID marker (B - R >= +0.30 at every light angle, vs <= +0.07 on backlit skin)
+        # so stroke_engine separates 3D shirt cuff from skin/thumb with 100% accuracy before repainting cotton white!
+        mat_cuff_live = make_grey_blockout_material(
+            "Blockout_Amy_LiveCuff",
+            c_bright=(0.66, 0.84, 0.98),
+            c_mid=(0.48, 0.68, 0.86),
+            c_dark=(0.30, 0.50, 0.72),
+            sun_dir=np.array([-0.55, -0.35, -0.75], dtype=np.float32),
+        )
+    m_obj.data.materials.clear()
+    m_obj.data.materials.append(mat_skin_live)
+    m_obj.data.materials.append(mat_cuff_live)
+    verts_bind = m_obj.data.vertices
+    for poly in m_obj.data.polygons:
+        zc = sum(verts_bind[vi].co.z for vi in poly.vertices) / max(len(poly.vertices), 1)
+        xc = sum(verts_bind[vi].co.x for vi in poly.vertices) / max(len(poly.vertices), 1)
+        # Subtle natural slanted cuff rim right at wrist (z ~ 0.745 in bind pose, strictly below thumb base z=0.88!)
+        poly.material_index = 1 if zc < (0.745 + 0.03 * xc) else 0
+
+    # Align rig identically to 05-04b subjective upward POV camera (f=145)
+    p_cu = tm.get_camera_pose(145)
+    cam_p = Vector(p_cu["pos"])
+    R_cam = p_cu["R"]
+    right_c = Vector(R_cam[:, 0])
+    up_c = Vector(R_cam[:, 1])
+    fwd_c = Vector(-R_cam[:, 2])
+
+    ang_tilt = math.radians(10.0)
+    z_hand = (up_c * math.cos(ang_tilt) - right_c * math.sin(ang_tilt)).normalized()
+    y_hand = fwd_c.normalized()
+    x_hand = y_hand.cross(z_hand).normalized()
+    z_hand = x_hand.cross(y_hand).normalized()
+
+    sc_x, sc_y, sc_z = 0.28, 0.29, 0.33
+    M_rot = Matrix((
+        (x_hand.x * sc_x, y_hand.x * sc_y, z_hand.x * sc_z, 0.0),
+        (x_hand.y * sc_x, y_hand.y * sc_y, z_hand.y * sc_z, 0.0),
+        (x_hand.z * sc_x, y_hand.z * sc_y, z_hand.z * sc_z, 0.0),
+        (0.0,             0.0,             0.0,             1.0),
+    ))
+    arm.matrix_world = M_rot
+    bpy.context.view_layer.update()
+
+    pb = arm.pose.bones
+    p_idx = arm.matrix_world @ pb["index_02"].tail
+    p_mid = arm.matrix_world @ pb["middle_02"].tail
+    gap_world = 0.5 * (p_idx + p_mid)
+    target_gap = cam_p + fwd_c * 0.45 - right_c * 0.015 + up_c * 0.060
+    base_M = Matrix.Translation(target_gap - gap_world) @ M_rot
+    arm.matrix_world = base_M
+    bpy.context.view_layer.update()
+
+    _LIVE_F4B_RIG = (arm, m_obj, base_M, (right_c, up_c, fwd_c))
+    return _LIVE_F4B_RIG
+
+
+def _pose_live_f4b_hand(b: float):
+    """Choreograph expressive, organic 17-bone human hand motion across 05-04b (Beats 9.0..16.0):
+      - Beats  9.00..10.05: Hidden below frame (pure sunlit summer sky + surrounding framing meadow grass!)
+      - Beats 10.05..12.15: Natural elbow-pivoted arcing lift from lower-right with forearm pronation, wrist drag
+                            follow-through, and staggered finger unfurling (thumb/index -> middle -> ring -> pinky!)
+      - Beats 12.15..13.15: Living breathing hesitation + subtle wrist tilt shielding blinding sunlight
+      - Beats 13.15..16.00: Organic bent-elbow curved pull-in right toward eyes with natural wrist pronation/pitch &
+                            progressive active finger splaying so bright sky light widens dramatically between fingers!
+    """
+    arm, m_obj, base_M, (right_c, up_c, fwd_c) = _ensure_live_f4b_hand_rig()
+    if b < 10.05:
+        m_obj.hide_render = True
+        m_obj.hide_viewport = True
+        return
+
+    m_obj.hide_render = False
+    m_obj.hide_viewport = False
+    pb = arm.pose.bones
+
+    # Stage 1: Natural arcing raise (10.05..12.15) with gentle overshoot settle
+    u1 = float(np.clip((b - 10.05) / 2.10, 0.0, 1.0))
+    e1 = 1.0 - (1.0 - u1) ** 2.6 + 0.032 * math.sin(math.pi * (u1 ** 1.7))
+
+    # Stage 2: Gentle breathing & inquisitive wrist sway after lift (12.15..16.0)
+    t_hold = max(0.0, b - 12.15)
+    breath_u = 0.0045 * math.sin(2.3 * t_hold) * float(np.clip(t_hold / 0.5, 0.0, 1.0))
+    sway_z = 3.8 * math.sin(1.4 * t_hold) * float(np.clip(t_hold / 0.6, 0.0, 1.0))
+
+    # Stage 3: Curved bent-elbow pull-in close toward eyes (13.15..16.00) carrying living momentum through Beat 32 cut!
+    u3 = float(np.clip((b - 13.15) / 2.85, 0.0, 1.0))
+    e3 = 0.36 * (u3 * u3) + 0.64 * u3
+
+    # Curved 3D forearm root arc: sweeps gracefully up from lower-right during lift, then pulls boldly closer toward lens
+    # while centering the wide V-gap between spread index & middle fingers right over the bright blue summer sky!
+    r_off = +0.105 * (1.0 - e1) - 0.018 * math.sin(math.pi * u3) - 0.038 * e3
+    u_off = -0.435 * (1.0 - e1) + 0.048 * e1 + breath_u - 0.084 * e3 - 0.014 * math.sin(math.pi * u3)
+    f_off = +0.060 * (1.0 - e1) - 0.300 * e3
+    shift_w = right_c * r_off + up_c * u_off + fwd_c * f_off
+    arm.matrix_world = Matrix.Translation(shift_w) @ base_M
+
+    # Forearm + Wrist organic articulation (natural elbow-bend pronation & wrist drag follow-through, staying centered!)
+    wrist_drag = -15.0 * math.sin(math.pi * u1) * (1.0 - 0.4 * u1)
+    wrist_settle = +4.5 * math.sin(math.pi * float(np.clip((b - 11.7) / 1.1, 0.0, 1.0)))
+    forearm_rx = +15.0 * (1.0 - e1) - 5.5 * e3
+    forearm_ry = -17.0 * (1.0 - e1) + 2.5 * e1 + 7.5 * e3
+    forearm_rz = +8.0 * (1.0 - e1) - 3.5 * e3
+    hand_rx = wrist_drag + wrist_settle + 8.5 * e3 + 1.8 * math.sin(2.1 * t_hold)
+    hand_ry = -4.0 * (1.0 - e1) + 4.5 * e3
+    hand_rz = -5.0 * (1.0 - e1) + sway_z + 3.0 * math.sin(math.pi * u3)
+
+    if "forearm" in pb:
+        pb["forearm"].rotation_mode = 'XYZ'
+        pb["forearm"].rotation_euler = Euler((math.radians(forearm_rx), math.radians(forearm_ry), math.radians(forearm_rz)), 'XYZ')
+    if "hand" in pb:
+        pb["hand"].rotation_mode = 'XYZ'
+        pb["hand"].rotation_euler = Euler((math.radians(hand_rx), math.radians(hand_ry), math.radians(hand_rz)), 'XYZ')
+
+    # Staggered organic finger unfurling during lift + active progressive finger splaying & subtle inward curl during approach!
+    finger_choreo = [
+        ("thumb",  0.00, 24.0,  -4.0,  +6.0,  +8.0, +20.0, +32.0),
+        ("index",  0.05, 36.0,  -4.0,  +6.0,  +5.0, +15.0, +29.0),
+        ("middle", 0.14, 42.0,  -2.0,  +9.0,  -3.0, -10.5, -21.0),
+        ("ring",   0.25, 48.0,  +3.0, +13.0,  -6.0, -17.0, -29.0),
+        ("pinky",  0.36, 54.0,  +6.0, +16.0,  -9.0, -23.0, -36.0),
+    ]
+    for fi, (fname, lag_b, c_st, c_op, c_nr, sp_st, sp_op, sp_nr) in enumerate(finger_choreo):
+        uf = float(np.clip((b - (10.25 + lag_b)) / 1.95, 0.0, 1.0))
+        ef = 1.0 - (1.0 - uf) ** 2.3
+        micro_c = 2.0 * math.sin(2.5 * t_hold + fi * 1.15) * ef
+        curl_1 = c_st * (1.0 - ef) + (c_op * (1.0 - e3) + c_nr * e3) * ef + micro_c
+        curl_2 = (0.85 * c_st + 12.0) * (1.0 - ef) + ((6.0 + 1.5 * fi) * (1.0 - e3) + (12.0 + 2.2 * fi) * e3) * ef + 0.7 * micro_c
+        curl_3 = (0.65 * c_st + 8.0) * (1.0 - ef) + ((4.0 + 1.0 * fi) * (1.0 - e3) + (9.0 + 1.5 * fi) * e3) * ef
+        splay_1 = sp_st * (1.0 - ef) + (sp_op * (1.0 - e3) + sp_nr * e3) * ef
+        splay_2 = 0.20 * splay_1
+
+        for seg_i, (bname, rx_d, rz_d) in enumerate([
+            (f"{fname}_01", curl_1, splay_1),
+            (f"{fname}_02", curl_2, splay_2),
+            (f"{fname}_03", curl_3, 0.0),
+        ]):
+            if bname in pb:
+                pb[bname].rotation_mode = 'XYZ'
+                pb[bname].rotation_euler = Euler((math.radians(rx_d), 0.0, math.radians(rz_d)), 'XYZ')
+
+    bpy.context.view_layer.update()
+
+
 def set_blockout_visibility_for_info(info: dict, mode: str = "frames"):
-    """24fps-native visibility & Storyboard 018 F4b hand approach driven directly from timeline_24fps.get_shot_info_24!"""
+    """24fps-native visibility & expressive live 17-bone 05-04b hand animation driven from timeline_24fps!"""
     vis = {
         "Amy_Lying": False,
         "Amy_F4_RaisedArm": False,
         "F6c_Fingertip": False,
     }
-    hand_shift = Vector((0.0, 0.0, 0.0))
+    use_live_f4b = False
 
     if mode in ("turnaround", "aerial", "swim"):
         vis["Amy_Lying"] = True
@@ -613,21 +792,20 @@ def set_blockout_visibility_for_info(info: dict, mode: str = "frames"):
         elif sid == "05-04a" or (shot == "F4" and b < 8.5 and sid != "05-04b"):
             vis["Amy_Lying"] = True
         elif sid == "05-04b" or (shot == "F4" and b >= 8.5):
-            vis["Amy_F4_RaisedArm"] = True
-            # Beat 12-16 of F4 (local_beat 12.0 -> 16.0): slim pale male hand + light cuff moves closer toward static lens!
-            if b > 12.0:
-                t = float(np.clip((b - 12.0) / 4.0, 0.0, 1.0))
-                te = float(tm.ease_in_out(t))
-                p_cu = tm.get_camera_pose(145)
-                fwd_c = Vector(-p_cu["R"][:, 2])
-                hand_shift = -fwd_c * (0.245 * te)
+            # Round S8c (Director: organic articulated human hand motion, NOT rigid translation!)
+            use_live_f4b = True
+            _pose_live_f4b_hand(b)
         elif sm == "f6_tip_macro":
             vis["F6c_Fingertip"] = True
+
+    if not use_live_f4b and _LIVE_F4B_RIG is not None:
+        _, m_live, _, _ = _LIVE_F4B_RIG
+        if m_live.name in bpy.data.objects:
+            m_live.hide_render = True
+            m_live.hide_viewport = True
 
     for name, show in vis.items():
         obj = bpy.data.objects.get(name)
         if obj is not None:
             obj.hide_render = not show
             obj.hide_viewport = not show
-            if name == "Amy_F4_RaisedArm":
-                obj.location = hand_shift

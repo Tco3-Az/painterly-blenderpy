@@ -335,144 +335,239 @@ def draw_f3b_hat_and_skirt(canvas, W, H, cam_pos, cam_R, focal_mm, sensor_w_mm,
     sweep_v = brushes.get("sweep_val")
 
     # =========================================================================
-    # 1) Rev02_001 Item 5: Hand-painted WHITE LINEN PLEATED SKIRT HEM
-    #    ZERO airbrush gradients! 100% overlapping flat/sweep gouache brushstrokes in
-    #    3 crisp Cel cloth value tiers (warm white / cool linen mid / shaded fold) with
-    #    authentic dry-brush 飞白 broken edges matching the grass brushwork language!
+    # 1) Round S7b: Crisp Moebius Hand-Painted WHITE PLEATED LINEN SKIRT HEM (bottom-left)
+    #    Clean continuous wavy scalloped cel silhouette filled with flat warm-ivory & periwinkle-slate
+    #    pleat shadow planes + gentle gouache brushwork texture (ZERO detached hem blocks, ZERO spiky fringes!)
     # =========================================================================
-    sk_white = np.array([0.94, 0.92, 0.87], dtype=np.float32)  # lit warm ivory linen
-    sk_mid   = np.array([0.84, 0.83, 0.79], dtype=np.float32)  # mid cool linen
-    sk_fold  = np.array([0.64, 0.67, 0.74], dtype=np.float32)  # crisp Cel fold shadow (cool slate-linen)
-    sh_col   = (pal.GRASS_DARK * 0.62 + pal.MOON_BLUE * 0.28).astype(np.float32)
+    sk_white = np.array([0.945, 0.930, 0.885], dtype=np.float32)  # sunlit warm ivory linen
+    sk_mid   = np.array([0.855, 0.850, 0.822], dtype=np.float32)  # mid cool-ivory linen
+    sk_fold  = np.array([0.660, 0.692, 0.768], dtype=np.float32)  # clean periwinkle-slate pleat shadow
+    sk_line  = np.array([0.465, 0.502, 0.595], dtype=np.float32)  # delicate Moebius cloth hem/crease line
+    sh_col   = (pal.GRASS_DARK * 0.64 + pal.MOON_BLUE * 0.24).astype(np.float32)
 
-    ox, oy = -0.06 * W, 1.15 * H
-    # Define 6 distinct angular fabric pleat panels fanning out across the lower-left grass!
-    pleat_specs = [
-        # (ang_deg, reach_frac_W, tier_color, width_frac_W, sag_mul)
-        (-60.0, 0.43, sk_mid,   0.044, -0.05),
-        (-51.5, 0.46, sk_white, 0.052, +0.03),
-        (-42.5, 0.40, sk_fold,  0.040, -0.04),
-        (-34.0, 0.45, sk_white, 0.054, +0.04),
-        (-25.5, 0.39, sk_fold,  0.042, -0.03),
-        (-17.0, 0.44, sk_white, 0.052, +0.03),
-        ( -8.5, 0.40, sk_mid,   0.048, -0.04),
-    ]
-    # 1a) Cast shadow under skirt hem painted with broad dry-brush flat strokes (NO airbrush!)
-    for pi, (ang_d, reach_f, _col, wf, smul) in enumerate(pleat_specs):
-        ar = math.radians(ang_d)
-        r_end = reach_f * W + 24.0
-        sx1 = ox + math.cos(ar) * r_end
-        sy1 = oy + math.sin(ar) * r_end
+    ox, oy = -0.05 * W, 1.14 * H
+    # Build pixel-accurate continuous scalloped skirt hem region on the lower-left patch
+    sx_max = int(min(W, round(0.46 * W)))
+    sy_min = int(max(0, round(0.50 * H)))
+    yy_s, xx_s = np.mgrid[sy_min:H, 0:sx_max].astype(np.float32)
+    dx_s = xx_s - ox
+    dy_s = yy_s - oy
+    r_s = np.sqrt(dx_s * dx_s + dy_s * dy_s)
+    ang_s = np.arctan2(dy_s, dx_s)  # angles from -65 deg (top-left) to -5 deg (bottom-right)
+    # Organic scalloped pleated hem radius R_hem(ang): 5 graceful undulating cloth pleats!
+    ang_deg_s = np.degrees(ang_s)
+    # Soft breeze ripple along hem + gentle pleat undulation
+    pleat_wave = np.sin((ang_deg_s + 54.0) * (math.pi / 11.5))
+    pleat_wave2 = np.cos((ang_deg_s + 48.0) * (math.pi / 23.0))
+    r_hem = W * (0.375 + 0.022 * pleat_wave + 0.012 * pleat_wave2 - 0.0005 * (ang_deg_s + 33.0) ** 2 * 0.04)
+    # Softly fade radial boundary for smooth 1.5px anti-aliased hand-painted edge
+    skirt_alpha = np.clip((r_hem - r_s) / 2.2, 0.0, 1.0) * (ang_deg_s > -74.0) * (ang_deg_s < 4.0)
+    # Cast meadow shadow extending cleanly 16-24px beyond hem toward lower-right
+    r_sh_s = np.sqrt((dx_s - 18.0) ** 2 + (dy_s - 12.0) ** 2)
+    sh_alpha = np.clip((r_hem + 14.0 - r_sh_s) / 14.0, 0.0, 1.0) * (1.0 - skirt_alpha) * 0.36
+    patch_s = canvas[sy_min:H, 0:sx_max]
+    patch_s[:] = patch_s * (1.0 - sh_alpha[..., None]) + sh_col[None, None, :] * sh_alpha[..., None]
+
+    # Shade continuous crisp 3-tier Cel pleats inside skirt mask (sunlit ridge / mid / cool shadow trough)
+    pleat_v = 0.5 + 0.5 * np.sin((ang_deg_s + 52.0) * (math.pi / 11.5))
+    # Subtle radial falloff (brighter sunlit outer hem, gently shaded deeper folds toward origin)
+    hem_prox = np.clip((r_s / np.maximum(r_hem, 1.0) - 0.45) / 0.55, 0.0, 1.0)
+    sk_buf = np.empty((H - sy_min, sx_max, 3), dtype=np.float32)
+    sk_buf[:] = sk_mid[None, None, :]
+    m_lit = (pleat_v > 0.52) | ((hem_prox > 0.84) & (pleat_v > 0.34))
+    m_shd = (pleat_v < 0.28)
+    sk_buf[m_lit] = sk_white
+    sk_buf[m_shd] = sk_fold
+
+    # Paint subtle organic gouache brush grain strictly inside sk_buf so it feels hand-painted, NOT plastic!
+    for pi in range(9):
+        ar_p = math.radians(-62.0 + pi * 7.2)
+        c_p = sk_white if (pi % 3 != 1) else sk_fold
         draw_curved_stroke_fn(
-            canvas, ox + 18.0, oy + 12.0, sx1, sy1,
-            r_end * smul * 0.5, wf * W * 1.15,
-            flat_b[pi % len(flat_b)], sh_col, None, 0.46,
-            val_mod_tex=flat_v[pi % len(flat_v)] if flat_v is not None else None, val_strength=0.05
+            sk_buf,
+            ox + math.cos(ar_p) * (0.08 * W), oy - sy_min + math.sin(ar_p) * (0.08 * W),
+            ox + math.cos(ar_p) * (0.39 * W), oy - sy_min + math.sin(ar_p) * (0.39 * W),
+            (10.0 if pi % 2 == 0 else -10.0), 0.018 * W,
+            flat_b[pi % len(flat_b)], c_p, None, 0.26,
+            val_mod_tex=(flat_v[pi % len(flat_v)] if flat_v is not None else None), val_strength=0.05,
         )
-    # 1b) Solid Cel under-fill of skirt panels using bold overlapping flat gouache strokes!
-    for pi, (ang_d, reach_f, col_p, wf, smul) in enumerate(pleat_specs):
-        ar = math.radians(ang_d)
-        r_end = reach_f * W * 1.04
-        px1 = ox + math.cos(ar) * r_end
-        py1 = oy + math.sin(ar) * r_end
-        # First pass: broad flat gouache block establishing crisp linen plane
-        draw_curved_stroke_fn(
-            canvas, ox, oy, px1, py1,
-            r_end * smul, wf * W * 1.24,
-            flat_b[(pi * 3) % len(flat_b)], col_p, None, 0.98,
-            val_mod_tex=flat_v[(pi * 3) % len(flat_v)] if flat_v is not None else None, val_strength=0.075
-        )
-        # Second pass: slightly offset sister stroke for natural hand-brushed linen fullness & dry-brush hem 飞白!
-        ar2 = math.radians(ang_d + 2.8)
-        px2 = ox + math.cos(ar2) * (r_end * 0.94)
-        py2 = oy + math.sin(ar2) * (r_end * 0.94)
-        c_hi = sk_white if (col_p is sk_white) else (sk_mid if col_p is sk_mid else sk_fold)
-        draw_curved_stroke_fn(
-            canvas, ox + math.cos(ar2) * (0.08 * W), oy + math.sin(ar2) * (0.08 * W), px2, py2,
-            r_end * smul * 0.65, wf * W * 0.88,
-            flat_b[(pi * 5 + 2) % len(flat_b)], c_hi, None, 0.96,
-            val_mod_tex=flat_v[(pi * 5 + 2) % len(flat_v)] if flat_v is not None else None, val_strength=0.085
-        )
-    # 1c) Crisp dark Cel fold crease strokes along pleat valleys + cohesive hand-brushed scalloped hem (ZERO detached dashes!)
-    for pi in range(len(pleat_specs) - 1):
-        a0, r0 = math.radians(pleat_specs[pi][0]), pleat_specs[pi][1] * W
-        a1, r1 = math.radians(pleat_specs[pi + 1][0]), pleat_specs[pi + 1][1] * W
-        if pi in (1, 3, 5):
-            am = 0.5 * (a0 + a1)
-            rm = min(r0, r1) * 0.90
+    # Delicate Moebius hem contour line strictly hugging outer scalloped edge!
+    hem_edge = np.clip(1.0 - np.abs(r_hem - r_s - 1.4) / 1.8, 0.0, 1.0) * (skirt_alpha > 0.25)
+    sk_buf[:] = sk_buf * (1.0 - 0.52 * hem_edge[..., None]) + sk_line[None, None, :] * (0.52 * hem_edge[..., None])
+    # Delicate Moebius fold crease lines in pleat valleys
+    valley_line = np.clip((0.10 - pleat_v) / 0.10, 0.0, 1.0) * (r_s > 0.18 * W) * (r_s < r_hem - 10.0)
+    sk_buf[:] = sk_buf * (1.0 - 0.42 * valley_line[..., None]) + sk_line[None, None, :] * (0.42 * valley_line[..., None])
+
+    # Composite crisp hand-painted skirt onto meadow
+    patch_s[:] = patch_s * (1.0 - skirt_alpha[..., None]) + sk_buf * skirt_alpha[..., None]
+
+    # =========================================================================
+    # 2) Round S7b (Kills anti_09 3D stacked cylinder & r07 frayed round hat!):
+    #    Crisp Moebius WIDE-BRIMMED SUMMER STRAW HAT (wide graceful slightly-wavy elliptical brim +
+    #    refined shorter flat-top straw crown + crisp sunlit/shadow cel planes + warm-cream silk band!)
+    # =========================================================================
+    straw_lit  = np.array([0.925, 0.836, 0.558], dtype=np.float32)  # sunlit warm wheat plane
+    straw_mid  = np.array([0.818, 0.708, 0.432], dtype=np.float32)  # mid honey straw gouache
+    straw_shd  = np.array([0.618, 0.524, 0.318], dtype=np.float32)  # warm shaded straw plane
+    straw_deep = np.array([0.485, 0.408, 0.246], dtype=np.float32)  # subtle crown-base tuck shadow
+    straw_line = np.array([0.445, 0.372, 0.228], dtype=np.float32)  # crisp delicate Moebius contour line
+    band_lit   = np.array([0.950, 0.932, 0.868], dtype=np.float32)  # warm paper-white silk ribbon
+    band_shad  = np.array([0.818, 0.790, 0.718], dtype=np.float32)  # warm cream ribbon shadow
+
+    # Wide graceful summer straw hat proportions (unmistakably wide brim vs refined crown!)
+    rx_b = r_brim_px * 1.18
+    ry_b = r_brim_px * 0.62
+    rx_c = r_brim_px * 0.54
+    ry_c = r_brim_px * 0.28
+    crown_h = r_brim_px * 0.38
+    hy_c_base = hy - r_brim_px * 0.04
+    hy_c_top = hy_c_base - crown_h
+
+    bx0 = max(0, int(hx - rx_b * 1.45))
+    bx1 = min(W, int(hx + rx_b * 1.55))
+    by0 = max(0, int(hy_c_top - ry_c * 1.65))
+    by1 = min(H, int(hy + ry_b * 1.45))
+    if bx1 > bx0 and by1 > by0:
+        yy_h, xx_h = np.mgrid[by0:by1, bx0:bx1].astype(np.float32)
+        patch_h = canvas[by0:by1, bx0:bx1]
+
+        # 2a) Soft organic hand-painted ground shadow right beneath brim (shifted slightly lower-right)
+        d_sh = np.sqrt(((xx_h - (hx + 0.14 * rx_b)) / (rx_b * 1.04)) ** 2 +
+                       ((yy_h - (hy + 0.18 * ry_b)) / (ry_b * 0.96)) ** 2)
+        sh_hat_a = np.clip((1.04 - d_sh) / 0.16, 0.0, 1.0) * 0.42
+        patch_h[:] = patch_h * (1.0 - sh_hat_a[..., None]) + sh_col[None, None, :] * sh_hat_a[..., None]
+
+        # 2b) Wide graceful slightly-wavy elliptical straw brim mask (with gentle natural wave!)
+        ang_b = np.arctan2((yy_h - hy) / max(ry_b, 1.0), (xx_h - hx) / max(rx_b, 1.0))
+        wave_b = 1.0 + 0.038 * np.sin(2.0 * ang_b - 0.5) + 0.018 * np.cos(3.0 * ang_b + 0.4)
+        d_brim = np.sqrt(((xx_h - hx) / rx_b) ** 2 + ((yy_h - hy) / ry_b) ** 2) / wave_b
+        brim_a = np.clip((1.0 - d_brim) * (rx_b * 0.48), 0.0, 1.0)
+
+        # 2c) Refined slightly-tapered cylindrical boater/summer crown + flat elliptical crown top
+        #     Horizontal width tapers subtly from rx_c at base to 0.90*rx_c at top!
+        t_y = np.clip((hy_c_base - yy_h) / max(crown_h, 1.0), 0.0, 1.0)
+        rx_y = rx_c * (1.0 - 0.09 * t_y)
+        y_bot_arc = hy_c_base + ry_c * np.sqrt(np.clip(1.0 - ((xx_h - hx) / np.maximum(rx_c, 1.0)) ** 2, 0.0, 1.0))
+        y_top_arc = hy_c_top - (ry_c * 0.92) * np.sqrt(np.clip(1.0 - ((xx_h - hx) / np.maximum(rx_c * 0.91, 1.0)) ** 2, 0.0, 1.0))
+        in_x_crown = np.clip((rx_y - np.abs(xx_h - hx)) * 0.55, 0.0, 1.0)
+        in_y_crown = np.clip((y_bot_arc - yy_h) * 0.55, 0.0, 1.0) * np.clip((yy_h - y_top_arc) * 0.55, 0.0, 1.0)
+        d_top = np.sqrt(((xx_h - hx) / (rx_c * 0.91)) ** 2 + ((yy_h - hy_c_top) / (ry_c * 0.92)) ** 2)
+        top_a = np.clip((1.0 - d_top) * (rx_c * 0.48), 0.0, 1.0)
+        crown_a = np.maximum(in_x_crown * in_y_crown, top_a)
+
+        # Build crisp 3-plane Moebius cel coloration for BRIM (sunlit upper-left -> honey mid -> warm shaded lower-right)
+        brim_buf = np.empty_like(patch_h)
+        brim_buf[:] = straw_mid[None, None, :]
+        # Directional sunlight from upper-left (-0.70, -0.70)
+        sun_b = -0.68 * ((xx_h - hx) / rx_b) - 0.55 * ((yy_h - hy) / ry_b)
+        brim_buf[sun_b > 0.10] = straw_lit
+        brim_buf[sun_b < -0.26] = straw_shd
+        # Crisp cast shadow of crown falling toward lower-right across brim
+        d_csh = np.sqrt(((xx_h - (hx + 0.18 * rx_c)) / (rx_c * 1.16)) ** 2 +
+                        ((yy_h - (hy_c_base + 0.14 * ry_c)) / (ry_c * 1.18)) ** 2)
+        brim_buf[d_csh < 1.0] = straw_shd * 0.72 + straw_deep * 0.28
+        # Subtle hand-painted straw brush variation clipped strictly inside brim!
+        for bi_h in range(6):
+            th_h = -0.65 + bi_h * 0.26
+            c_bh = straw_lit if (bi_h % 2 == 0) else straw_mid
             draw_curved_stroke_fn(
-                canvas, ox + math.cos(am) * (0.12 * W), oy + math.sin(am) * (0.12 * W),
-                ox + math.cos(am) * rm, oy + math.sin(am) * rm,
-                rm * 0.02, 0.012 * W,
-                sweep_b[pi % len(sweep_b)], sk_fold, None, 0.90,
-                val_mod_tex=sweep_v[pi % len(sweep_v)] if sweep_v is not None else None, val_strength=0.06
+                brim_buf,
+                (hx - bx0) - rx_b * 0.90, (hy - by0) + ry_b * th_h,
+                (hx - bx0) + rx_b * 0.90, (hy - by0) + ry_b * th_h,
+                ry_b * 0.24, ry_b * 0.18,
+                flat_b[bi_h % len(flat_b)], c_bh, None, 0.22,
+                val_mod_tex=(flat_v[bi_h % len(flat_v)] if flat_v is not None else None), val_strength=0.06,
             )
+        # Delicate Moebius outer brim contour line
+        brim_edge = np.clip(1.0 - np.abs(1.0 - d_brim) * (rx_b * 0.36), 0.0, 1.0) * (brim_a > 0.2)
+        brim_buf[:] = brim_buf * (1.0 - 0.52 * brim_edge[..., None]) + straw_line[None, None, :] * (0.52 * brim_edge[..., None])
 
-    # 2) Cast shadow on grass beneath the woven straw hat
-    draw_stamp_fn(canvas, hx + r_brim_px * 0.12, hy + r_brim_px * 0.16,
-                  r_brim_px * 1.06, r_brim_px * fy_persp * 1.05, 0.04,
-                  brushes["ink_alpha"][0], sh_col, alpha_scale=0.52)
+        # Composite brim onto meadow
+        patch_h[:] = patch_h * (1.0 - brim_a[..., None]) + brim_buf * brim_a[..., None]
 
-    # 3) Woven warm-gold straw hat in true 3/4 low perspective (smooth solid gouache ellipses — ZERO radial spikes/dots!)
-    straw_lit  = np.array([0.90, 0.79, 0.50], dtype=np.float32)
-    straw_mid  = np.array([0.76, 0.63, 0.37], dtype=np.float32)
-    straw_dark = np.array([0.54, 0.45, 0.30], dtype=np.float32)
-    # Rev02_001 Item 5: LIGHT WARM PAPER-WHITE / CREAM SILK RIBBON (STRICTLY NO BLUE! Moonlit blue is reserved!)
-    band_lit   = np.array([0.94, 0.92, 0.85], dtype=np.float32)  # warm paper-white silk ribbon!
-    band_shad  = np.array([0.79, 0.76, 0.68], dtype=np.float32)  # warm linen-cream shaded underside
+        # Build crisp 3-plane Moebius cel coloration for CROWN + TOP + SILK HATBAND
+        crown_buf = np.empty_like(patch_h)
+        crown_buf[:] = straw_mid[None, None, :]
+        # Left sunlit crown wall, right shaded crown wall, crisp flat sunlit crown top!
+        x_cn = (xx_h - hx) / np.maximum(rx_y, 1.0)
+        crown_buf[x_cn < -0.05] = straw_lit * 0.85 + straw_mid * 0.15
+        crown_buf[x_cn > 0.22] = straw_shd
+        # Flat sunlit top ellipse (with subtle warm inset crease!)
+        crown_buf[top_a > 0.5] = straw_lit
+        top_inner = (d_top > 0.82) & (d_top < 0.96) & (x_cn > -0.15)
+        crown_buf[top_inner] = straw_mid
+        # Crisp warm-cream SILK HATBAND hugging lower 30% of crown cleanly along curved base!
+        band_h_px = crown_h * 0.28
+        in_band = (yy_h <= y_bot_arc + 1.0) & (yy_h >= y_bot_arc - band_h_px) & (in_x_crown > 0.3)
+        band_col = np.where((x_cn > 0.20)[..., None], band_shad[None, None, :], band_lit[None, None, :])
+        crown_buf = np.where(in_band[..., None], band_col, crown_buf)
+        # Subtle gouache stroke grain clipped strictly inside crown!
+        for ci_h in range(4):
+            y_ci = (hy_c_top - by0) + crown_h * (0.18 + 0.20 * ci_h)
+            draw_curved_stroke_fn(
+                crown_buf, (hx - bx0) - rx_c * 0.9, y_ci, (hx - bx0) + rx_c * 0.9, y_ci,
+                ry_c * 0.25, crown_h * 0.12,
+                flat_b[(ci_h + 1) % len(flat_b)], straw_mid if ci_h % 2 else straw_lit, None, 0.16,
+                val_mod_tex=(flat_v[(ci_h + 1) % len(flat_v)] if flat_v is not None else None), val_strength=0.05,
+            )
+        # Delicate Moebius structural lines: crown top rim & outer silhouette
+        top_edge = np.clip(1.0 - np.abs(1.0 - d_top) * (rx_c * 0.42), 0.0, 1.0) * (crown_a > 0.2)
+        crown_buf[:] = crown_buf * (1.0 - 0.42 * top_edge[..., None]) + straw_line[None, None, :] * (0.42 * top_edge[..., None])
+        band_top_edge = np.clip(1.0 - np.abs(yy_h - (y_bot_arc - band_h_px)) * 0.70, 0.0, 1.0) * (in_x_crown > 0.35)
+        crown_buf[:] = crown_buf * (1.0 - 0.35 * band_top_edge[..., None]) + straw_line[None, None, :] * (0.35 * band_top_edge[..., None])
 
-    # 3a) Wide continuous circular straw brim (layered gouache discs, strictly spatter-free stamp 0!)
-    draw_stamp_fn(canvas, hx, hy, r_brim_px * 1.00, r_brim_px * fy_persp * 1.00, 0.02,
-                  brushes["ink_alpha"][0], straw_mid, edge_tex=brushes["ink_edge"][0], col_edge=straw_dark,
-                  alpha_scale=0.98, val_tex=brushes["ink_var"][0], val_strength=0.18)
-    draw_stamp_fn(canvas, hx - r_brim_px * 0.10, hy - r_brim_px * 0.04,
-                  r_brim_px * 0.84, r_brim_px * fy_persp * 0.82, -0.05,
-                  brushes["ink_alpha"][0], straw_lit, alpha_scale=0.72,
-                  val_tex=brushes["ink_var"][0], val_strength=0.14)
-    draw_stamp_fn(canvas, hx + r_crown_px * 0.18, hy + r_crown_px * 0.10,
-                  r_crown_px * 1.12, r_crown_px * fy_persp * 1.10, 0.0,
-                  brushes["ink_alpha"][0], straw_dark, alpha_scale=0.45)
+        # Composite crown cleanly on top of brim
+        patch_h[:] = patch_h * (1.0 - crown_a[..., None]) + crown_buf * crown_a[..., None]
 
-    # 3b) Smooth raised woven crown dome + light warm-cream silk hatband hugging crown base!
-    crown_h_px = r_brim_px * 0.34
-    draw_stamp_fn(canvas, hx, hy - crown_h_px * 0.05,
-                  r_crown_px * 1.07, r_crown_px * fy_persp * 1.07, 0.0,
-                  brushes["ink_alpha"][0], straw_dark, alpha_scale=0.68)
-    draw_stamp_fn(canvas, hx, hy - crown_h_px * 0.12,
-                  r_crown_px * 1.05, r_crown_px * fy_persp * 1.05, 0.0,
-                  brushes["ink_alpha"][0], band_lit, edge_tex=brushes["ink_edge"][0], col_edge=band_shad, alpha_scale=0.98)
-    # Stacked smooth straw crown dome rising upward above the light ribbon band (spatter-free stamp 0!)
-    for lv in range(1, 7):
-        frac = lv / 6.0
-        cy_lv = hy - crown_h_px * (0.16 + 0.84 * frac)
-        rx_lv = r_crown_px * (1.00 - 0.12 * (frac ** 1.3))
-        ry_lv = rx_lv * fy_persp
-        c_lv = (straw_mid * (1.0 - 0.65 * frac) + straw_lit * (0.65 * frac)).astype(np.float32)
-        draw_stamp_fn(canvas, hx, cy_lv, rx_lv, ry_lv, 0.0,
-                      brushes["ink_alpha"][0], c_lv,
-                      edge_tex=brushes["ink_edge"][0] if lv == 6 else None,
-                      col_edge=straw_dark if lv == 6 else None,
-                      alpha_scale=0.97, val_tex=brushes["ink_var"][0], val_strength=0.15)
-    draw_stamp_fn(canvas, hx - r_crown_px * 0.22, hy - crown_h_px * 0.88,
-                  r_crown_px * 0.54, r_crown_px * fy_persp * 0.56, -0.15,
-                  brushes["ink_alpha"][0], straw_lit, alpha_scale=0.65)
-
-    # 4) Delicate light warm-cream silk ribbon tails that LIFT ONCE and SETTLE cleanly during the 1.5-beat hold!
-    t_hold = float(np.clip((local_beat - 2.50) / 1.25, 0.0, 1.0))
-    flutter = math.sin(math.pi * t_hold) ** 1.6
-    rib_x0 = hx + r_crown_px * 0.88
-    rib_y0 = hy - crown_h_px * 0.08 + r_crown_px * fy_persp * 0.24
-    for r_i, (len_m, ang_base, lift_m) in enumerate([(1.32, 0.17, -0.34), (1.02, 0.36, -0.22)]):
+    # 3) Delicate light warm-cream silk ribbon tails emerging cleanly from right side of hatband,
+    #    LIFTING ONCE and SETTLING smoothly in the residual breeze!
+    t_hold = float(np.clip((local_beat - 2.25) / 1.40, 0.0, 1.0))
+    flutter = math.sin(math.pi * t_hold) ** 1.45
+    rib_x0 = hx + rx_c * 0.88
+    rib_y0 = hy_c_base + ry_c * 0.08
+    for r_i, (len_m, ang_base, lift_m) in enumerate([(1.48, 0.06, -0.34), (1.16, 0.28, -0.22)]):
         ang = ang_base + lift_m * flutter
         rx1 = rib_x0 + math.cos(ang) * r_brim_px * len_m
         ry1 = rib_y0 + math.sin(ang) * r_brim_px * len_m
-        sag_r = r_brim_px * (0.055 + 0.075 * flutter) * (-1.0 if r_i == 0 else 1.0)
-        # Soft cast shadow beneath the light cream ribbon so it reads clearly over bright sunlit grass!
-        draw_curved_stroke_fn(canvas, rib_x0, rib_y0 + 5.0, rx1, ry1 + 6.0 + 16.0 * flutter,
-                              sag_r * 0.55, r_brim_px * 0.034, flat_b[r_i], sh_col, None, 0.36 + 0.14 * flutter)
+        sag_r = r_brim_px * (0.075 + 0.105 * flutter) * (-1.0 if r_i == 0 else 1.0)
+        # Soft cast ribbon shadow on grass
+        draw_curved_stroke_fn(canvas, rib_x0 + 4.0, rib_y0 + 7.0, rx1 + 4.0, ry1 + 9.0 + 18.0 * flutter,
+                              sag_r * 0.55, r_brim_px * 0.032, flat_b[r_i], sh_col, None, 0.28 + 0.12 * flutter)
         c_rib = band_lit if r_i == 0 else band_shad
-        draw_curved_stroke_fn(canvas, rib_x0, rib_y0, rx1, ry1, sag_r, r_brim_px * 0.038,
+        draw_curved_stroke_fn(canvas, rib_x0, rib_y0, rx1, ry1, sag_r, r_brim_px * 0.036,
                               flat_b[r_i], c_rib, band_lit, 0.97)
+    # Small neat silk ribbon knot on right side of hatband
+    draw_curved_stroke_fn(canvas, rib_x0 - 8.0, rib_y0 - 4.0, rib_x0 + 10.0, rib_y0 + 4.0,
+                          4.0, r_brim_px * 0.052, flat_b[0], band_lit, None, 0.98)
+
+    # 4) Delicate sunlit laid-down grass blades tucking naturally over outer skirt edge & lower hat brim + soft right-edge framing
+    #    (strictly unified along gentle breeze toward upper-right -> ZERO 60-deg crossed bamboo ladder!)
+    g_mid_c = pal.grass_color_for_sky(pal.GRASS_MID, sky)
+    g_lit_c = pal.grass_color_for_sky(pal.GRASS_BRIGHT, sky)
+    g_dk_c  = pal.grass_color_for_sky(pal.GRASS_DARK, sky)
+    tuck_specs = [
+        # Soft blades tucking over lower brim edge so hat rests physically nestled in meadow
+        (hx - rx_b * 0.78, hy + ry_b * 0.84, hx - rx_b * 0.30, hy + ry_b * 0.48, -10.0, 5.2, g_mid_c, g_lit_c, 0.90),
+        (hx - rx_b * 0.45, hy + ry_b * 0.95, hx + rx_b * 0.06, hy + ry_b * 0.62,  -9.0, 4.8, g_dk_c,  g_mid_c, 0.88),
+        (hx + rx_b * 0.20, hy + ry_b * 0.92, hx + rx_b * 0.72, hy + ry_b * 0.50, -10.0, 5.2, g_mid_c, g_lit_c, 0.90),
+        # Soft blades tucking gently across bottom-left scalloped skirt hem
+        (0.06 * W, 0.65 * H, 0.15 * W, 0.56 * H, -10.0, 4.8, g_mid_c, g_lit_c, 0.88),
+        (0.18 * W, 0.80 * H, 0.27 * W, 0.71 * H, -11.0, 5.2, g_mid_c, g_lit_c, 0.90),
+        (0.24 * W, 0.94 * H, 0.33 * W, 0.84 * H, -12.0, 5.6, g_dk_c,  g_mid_c, 0.88),
+        # Graceful sunlit meadow tufts framing far right margin smoothly along the SAME gentle breeze
+        (0.84 * W, 0.98 * H, 0.98 * W, 0.76 * H, -22.0, 7.2, g_dk_c,  g_mid_c, 0.90),
+        (0.88 * W, 0.96 * H, 1.02 * W, 0.70 * H, -20.0, 6.2, g_mid_c, g_lit_c, 0.90),
+        (0.79 * W, 0.99 * H, 0.94 * W, 0.82 * H, -18.0, 5.8, g_mid_c, g_lit_c, 0.88),
+        (0.86 * W, 0.34 * H, 1.02 * W, 0.14 * H, -18.0, 6.8, g_dk_c,  g_mid_c, 0.86),
+        (0.90 * W, 0.44 * H, 1.04 * W, 0.24 * H, -16.0, 5.8, g_mid_c, g_lit_c, 0.88),
+        (0.82 * W, 0.22 * H, 0.96 * W, 0.04 * H, -15.0, 5.4, g_mid_c, g_lit_c, 0.85),
+    ]
+    for ti, (gx0, gy0, gx1, gy1, gsag, ghw, gc0, gc1, galp) in enumerate(tuck_specs):
+        draw_curved_stroke_fn(
+            canvas, gx0, gy0, gx1, gy1, gsag, ghw,
+            sweep_b[ti % len(sweep_b)], gc0, gc1, galp,
+            val_mod_tex=(sweep_v[ti % len(sweep_v)] if sweep_v is not None else None), val_strength=0.055,
+        )
 
 
 def draw_f6_bottom_grass_fringe(canvas, W, H, sky, brushes, pitch_deg,

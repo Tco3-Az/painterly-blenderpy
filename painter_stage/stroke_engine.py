@@ -17,7 +17,7 @@ sys.path.insert(0, os.path.join(ROOT, "painter_stage"))
 import terrain_math as tm
 import palette as pal
 from brushes import build_or_load_brush_library
-from wind_and_floaters import get_floaters_for_frame
+from wind_and_floaters import get_floaters_for_frame, get_floaters_for_info_24
 from upward_grass_and_props import (
     draw_upward_framing_grass,
     draw_f3b_hat_and_skirt,
@@ -623,8 +623,9 @@ def _paint_cel_character_pass(canvas, base_rgb, char_mask, brushes, sky, shot, i
     bw, bh = max(1, bx1 - bx0), max(1, by1 - by0)
     if shot == "F1" and eff_abstraction > 0.32 and max(bw, bh) < 95:
         return
-    is_f3a = (override_info is None and shot == "F3" and info.get("special_mode") != "f3b_hat_hold")
-    is_f4b_hand = (override_info is None and shot == "F4" and float(info.get("local_beat", 0.0)) >= 8.5)
+    sid_c = info.get("shot_id", "")
+    is_f3a = (override_info is None and (sid_c == "05-03a" or (sid_c == "" and shot == "F3" and info.get("special_mode") != "f3b_hat_hold")))
+    is_f4b_hand = (override_info is None and (sid_c == "05-04b" or (sid_c == "" and shot == "F4" and float(info.get("local_beat", 0.0)) >= 8.5)))
     is_f6c_tip = (override_info is None and shot == "F6")
     is_lying_ground = (
         (override_info is not None)
@@ -695,6 +696,13 @@ def _paint_cel_character_pass(canvas, base_rgb, char_mask, brushes, sky, shot, i
             is_hair = local_mask & (lum_c < 0.20)
             is_trouser = local_mask & (~is_hair) & ((lum_c < 0.47) | ((blue_exc > 0.055) & (lum_c < 0.58)))
             is_skin = local_mask & (~is_hair) & (~is_trouser) & ((r_c - g_c) > 0.022) & (warm_exc > 0.038) & (lum_c < 0.86)
+            if override_info is None and sid_c == "05-04a":
+                xx_4 = np.arange(bw, dtype=np.float32)[None, :] / float(max(bw, 1))
+                yy_4 = np.arange(bh, dtype=np.float32)[:, None] / float(max(bh, 1))
+                in_outer_hands = local_mask & ((xx_4 < 0.18) | (xx_4 > 0.82)) & (yy_4 > 0.44) & (yy_4 < 0.68)
+                is_hair = is_hair & (~in_outer_hands)
+                is_trouser = is_trouser & (~in_outer_hands)
+                is_skin = is_skin | (in_outer_hands & (lum_c < 0.78))
         is_shirt = local_mask & (~is_hair) & (~is_trouser) & (~is_skin)
 
         # Round S3b: Crisp airy Moebius gouache Cel tones (warm ivory shirt, cool sky-shadow fold, harmonious slate trousers)
@@ -715,29 +723,199 @@ def _paint_cel_character_pass(canvas, base_rgb, char_mask, brushes, sky, shot, i
         char_buf[is_skin] = np.where((lum_c[is_skin] > 0.62)[:, None], skin_lit, skin_shd)
         char_buf[is_hair] = hair_col
     elif is_f4b_hand:
-        # Clean 2-tier pale slim male hand + light shirt cuff (locked flat Cel shading, ZERO swimming!)
+        # Round S8b (Kills anti_07 flat sticker hand AND r08 vertical stripes!):
+        # Genuine backlit Moebius anime hand + tailored white cotton shirt cuff (100% locked to 3D silhouette!):
+        #   - Soft warm translucent backlit sunlight wrapping fingers, finger-webs & thumb edge
+        #   - Cool backlit shadowed dorsal palm core + sculpted metacarpal/knuckle value planes (ZERO vertical stripes!)
+        #   - Smooth curved white cotton shirt cuff at wrist with clean periwinkle-slate linen fold shadows!
         lum_h = 0.299 * sub_rgb[..., 0] + 0.587 * sub_rgb[..., 1] + 0.114 * sub_rgb[..., 2]
-        warm_h = sub_rgb[..., 0] - sub_rgb[..., 2]
-        is_cuff = local_mask & (warm_h < 0.045) & (lum_h > 0.68)
+        yy_h, xx_h = np.mgrid[0:bh, 0:bw].astype(np.float32)
+        fy_h = yy_h / max(float(bh), 1.0)
+        fx_h = xx_h / max(float(bw), 1.0)
+
+        # Smooth interior distance field from SKY-ADJACENT silhouette boundary (keep bottom viewport crop solid!)
+        dist_in = np.zeros((bh, bw), dtype=np.float32)
+        cur_m = local_mask.copy()
+        for step_d in range(1, 20):
+            if not np.any(cur_m):
+                break
+            er = cur_m.copy()
+            er[1:, :] &= cur_m[:-1, :]
+            er[:-1, :] &= cur_m[1:, :]
+            er[:, 1:] &= cur_m[:, :-1]
+            er[:, :-1] &= cur_m[:, 1:]
+            # Treat top/left/right box borders as open sky unless flush with viewport crop, NEVER bottom viewport crop!
+            if by0 > 0:
+                er[0, :] = False
+            if by1 < H:
+                er[-1, :] = False
+            if bx0 > 0:
+                er[:, 0] = False
+            if bx1 < W:
+                er[:, -1] = False
+            dist_in[cur_m & (~er)] = float(step_d)
+            cur_m = er
+        dist_in[cur_m] = 20.0
+
+        # Smooth 7-pass box blur on lum_h -> 100% eliminates 1-sample Cycles stipple noise for razor-clean anime Cel bands!
+        lum_sm = lum_h.copy()
+        for _ in range(7):
+            pl = np.pad(lum_sm, 1, mode='edge')
+            lum_sm = (
+                pl[:-2, :-2] + pl[:-2, 1:-1] + pl[:-2, 2:]
+                + pl[1:-1, :-2] + pl[1:-1, 1:-1] + pl[1:-1, 2:]
+                + pl[2:, :-2] + pl[2:, 1:-1] + pl[2:, 2:]
+            ) / 9.0
+
+        # 100% 3D-LOCKED white cotton shirt cuff detected directly from live rig forearm material (B - R > 0.12)!
+        # Fit a crisp tailored wrist cuff line across the top of raw_cuff to remove low-poly quad sawtooth edges!
+        raw_cuff = local_mask & ((sub_rgb[..., 2] - sub_rgb[..., 0]) > 0.12)
+        is_cuff = raw_cuff.copy()
+        cuff_y_line = None
+        if int(raw_cuff.sum()) > 120:
+            cols_c = np.where(np.any(raw_cuff, axis=0))[0]
+            top_x, top_y = [], []
+            for xc_col in cols_c:
+                ys_col = np.where(raw_cuff[:, xc_col])[0]
+                if len(ys_col) > 0:
+                    y0_c = int(ys_col[0])
+                    # Only include wrist seam columns that touch skin above (not outer diagonal forearm edges!)
+                    if y0_c >= 2 and np.any(local_mask[max(0, y0_c - 6):y0_c, xc_col] & (~raw_cuff[max(0, y0_c - 6):y0_c, xc_col])):
+                        top_x.append(float(xc_col))
+                        top_y.append(float(y0_c))
+            if len(top_x) >= 12:
+                tx_a = np.array(top_x, dtype=np.float32)
+                ty_a = np.array(top_y, dtype=np.float32)
+                slope_c, int_c = np.polyfit(tx_a, ty_a, 1)
+                slope_c = float(np.clip(slope_c, -0.55, 0.55))
+                # Gentle natural curved cuff arch bowing 3px upward across the wrist center
+                cx_seam = float(np.median(tx_a))
+                hw_seam = max(float(tx_a.max() - tx_a.min()) * 0.5, 10.0)
+                arch_c = -3.0 * np.clip(1.0 - ((xx_h - cx_seam) / hw_seam) ** 2, 0.0, 1.0)
+                cuff_y_line = slope_c * xx_h + int_c + arch_c
+                # Restrict cleanly to forearm side (within +-14px of raw_cuff vertically so thumb NEVER gets touched!)
+                y_cuff_min = float(np.percentile(ty_a, 10)) - 12.0
+                is_cuff = local_mask & (yy_h >= cuff_y_line) & (yy_h >= y_cuff_min)
         is_hand = local_mask & (~is_cuff)
-        char_buf[is_hand] = np.where(
-            (lum_h[is_hand] > 0.66)[:, None],
-            np.array([0.885, 0.825, 0.770], dtype=np.float32),
-            np.array([0.765, 0.705, 0.665], dtype=np.float32),
-        )
-        char_buf[is_cuff] = np.where(
-            (lum_h[is_cuff] > 0.78)[:, None],
-            np.array([0.925, 0.915, 0.890], dtype=np.float32),
-            np.array([0.785, 0.800, 0.840], dtype=np.float32),
-        )
+
+        # Warm, luminous backlit slim young male hand palette (authentic Yorushika sunlit summer skin!)
+        hand_deep = np.array([0.688, 0.610, 0.582], dtype=np.float32)  # soft cool backlit dorsal shadow hollow
+        hand_shd  = np.array([0.790, 0.708, 0.660], dtype=np.float32)  # warm backlit dorsal plane
+        hand_mid  = np.array([0.896, 0.818, 0.752], dtype=np.float32)  # luminous sunlit pale skin on finger shafts & ridges
+        hand_rim  = np.array([0.968, 0.912, 0.812], dtype=np.float32)  # warm golden-ivory backlit translucent finger rim!
+        hand_line = np.array([0.525, 0.456, 0.432], dtype=np.float32)  # delicate Moebius contour line
+        cuff_lit  = np.array([0.955, 0.942, 0.908], dtype=np.float32)  # sunlit crisp white cotton cuff
+        cuff_mid  = np.array([0.885, 0.890, 0.908], dtype=np.float32)  # mid white cotton linen
+        cuff_shd  = np.array([0.728, 0.762, 0.838], dtype=np.float32)  # soft backlit periwinkle-slate linen drapery shadow
+        cuff_line = np.array([0.520, 0.558, 0.655], dtype=np.float32)  # crisp Moebius cuff edge seam
+
+        if np.any(is_hand):
+            # Anatomical backlit hand model (100% locked to 3D silhouette -> ZERO swimming, ZERO stipple noise!):
+            palm_cy, palm_cx = 0.58, 0.55
+            d_palm = np.sqrt(((fx_h - palm_cx) / 0.28) ** 2 + ((fy_h - palm_cy) / 0.22) ** 2)
+            dx_w = fx_h - 0.58
+            dy_w = 0.80 - fy_h
+            ang_w = np.arctan2(dx_w, np.maximum(dy_w, 0.04))
+            in_dorsal = np.clip((fy_h - 0.28) / 0.14, 0.0, 1.0) * np.clip((0.76 - fy_h) / 0.14, 0.0, 1.0) * np.clip(1.0 - d_palm * 0.55, 0.0, 1.0)
+            tendon_ridge = np.cos((ang_w + 0.06) * 9.5) * 0.08 * in_dorsal
+
+            lh_vals = lum_sm[is_hand]
+            q18 = float(np.percentile(lh_vals, 18))
+            q78 = float(np.percentile(lh_vals, 78))
+            lum_n = np.clip((lum_sm - q18) / max(q78 - q18, 0.05), 0.0, 1.0)
+            thin_w = np.clip((16.0 - dist_in) / 15.0, 0.0, 1.0)
+            core_sh = np.clip(1.0 - d_palm, 0.0, 1.0) * 0.48
+            dir_l = np.clip(0.56 - 0.50 * (fx_h - 0.48) - 0.38 * (fy_h - 0.46), 0.0, 1.0)
+            shade_v = 0.26 * lum_n + 0.40 * thin_w + 0.28 * dir_l + tendon_ridge - core_sh
+
+            # Crisp, noise-free 3-plane Moebius hand shading with gentle 2-px soft transition across Cel bands
+            t_hi = np.clip((shade_v - 0.47) / 0.06, 0.0, 1.0)
+            t_lo = np.clip((shade_v - 0.25) / 0.07, 0.0, 1.0)
+            base_hand_c = (
+                hand_deep[None, None, :] * (1.0 - t_lo[..., None])
+                + hand_shd[None, None, :] * (t_lo[..., None] * (1.0 - t_hi[..., None]))
+                + hand_mid[None, None, :] * (t_lo[..., None] * t_hi[..., None])
+            )
+            char_buf[is_hand] = base_hand_c[is_hand]
+
+            # Soft organic warm backlit translucent sunlight rim along spread fingers, finger-webs & thumb!
+            rim_reach = np.where(fy_h < 0.62, 11.0, 7.5)
+            rim_k = np.clip((rim_reach - dist_in) / rim_reach, 0.0, 1.0) ** 1.65
+            sky_bias = np.clip(0.72 + 0.28 * (0.65 - fy_h) - 0.16 * (fx_h - 0.45), 0.40, 1.0)
+            rk = np.clip(rim_k * sky_bias * 0.82, 0.0, 0.85)
+            char_buf[is_hand] = char_buf[is_hand] * (1.0 - rk[is_hand, None]) + hand_rim[None, :] * rk[is_hand, None]
+
+            # Subtle cast shadow of crisp shirt cuff onto wrist skin (2..5px directly above cuff seam)
+            if cuff_y_line is not None:
+                d_above = cuff_y_line - yy_h
+                wrist_sh = is_hand & (d_above >= 0.0) & (d_above < 4.5)
+                if np.any(wrist_sh):
+                    ws_k = np.clip((4.5 - d_above[wrist_sh]) / 4.5, 0.0, 1.0) * 0.30
+                    char_buf[wrist_sh] = char_buf[wrist_sh] * (1.0 - ws_k[:, None]) + hand_deep[None, :] * ws_k[:, None]
+
+            # Subtle organic hand-painted gouache warmth locked to normalized hand UV
+            u_g = fx_h * 13.0
+            v_g = fy_h * 17.0
+            mottle = 0.016 * (np.sin(u_g + 0.7 * np.cos(v_g)) * np.cos(v_g * 0.8 - 0.5 * u_g))
+            char_buf[is_hand] = np.clip(char_buf[is_hand] * (1.0 + mottle[is_hand, None]), 0.06, 0.96)
+
+            # Delicate 1.5px Moebius outer hand contour
+            edge_h = is_hand & (dist_in <= 1.5) & (fy_h < 0.98)
+            char_buf[edge_h] = char_buf[edge_h] * 0.66 + hand_line[None, :] * 0.34
+
+        if np.any(is_cuff):
+            # Tailored white cotton shirt sleeve cuff: smooth cylindrical linen lighting (ZERO polygonal triangles!)
+            cuff_u = np.zeros((bh, bw), dtype=np.float32)
+            rows_c = np.where(np.any(is_cuff, axis=1))[0]
+            for yr in rows_c:
+                xs_r = np.where(is_cuff[yr])[0]
+                if len(xs_r) >= 2:
+                    mid_r = 0.5 * (float(xs_r[0]) + float(xs_r[-1]))
+                    hw_r = max(0.5 * float(xs_r[-1] - xs_r[0]), 6.0)
+                    cuff_u[yr, xs_r] = (xs_r.astype(np.float32) - mid_r) / hw_r
+            # Cylindrical backlit cotton sleeve: crisp sunlit left highlight, clean mid cotton center, soft periwinkle drapery shadow right
+            pleat_v = 0.14 * np.sin(cuff_u * 5.2 + 0.45)
+            cu_val = cuff_u + pleat_v
+            t_cl = np.clip((-0.18 - cu_val) / 0.14, 0.0, 1.0)
+            t_cs = np.clip((cu_val - 0.24) / 0.16, 0.0, 1.0)
+            cuff_col = (
+                cuff_mid[None, None, :] * (1.0 - t_cl[..., None] - t_cs[..., None])
+                + cuff_lit[None, None, :] * t_cl[..., None]
+                + cuff_shd[None, None, :] * t_cs[..., None]
+            )
+            # Soft warm sunlit rim along outer sleeve silhouette edges (strictly away from bottom viewport crop)
+            c_rim = is_cuff & (dist_in <= 3.5)
+            char_buf[is_cuff] = cuff_col[is_cuff]
+            char_buf[c_rim] = char_buf[c_rim] * 0.45 + cuff_lit[None, :] * 0.55
+            # Crisp 2px Moebius wrist cuff hem seam + tailored top band
+            if cuff_y_line is not None:
+                d_below = yy_h - cuff_y_line
+                cuff_seam = is_cuff & (d_below >= 0.0) & (d_below <= 2.2)
+                char_buf[cuff_seam] = char_buf[cuff_seam] * 0.30 + cuff_line[None, :] * 0.70
+                # Subtle cuff fold stitch band 14px below wrist edge
+                stitch_m = is_cuff & (np.abs(d_below - 15.0) < 1.2)
+                char_buf[stitch_m] = char_buf[stitch_m] * 0.75 + cuff_shd[None, :] * 0.25
     elif is_f6c_tip:
-        # Keep nocturnal silhouette clean 2-tier moonlit-indigo (zero random stroke flicker)
+        # Round S8: Crisp moonlit-blue backlit rim light on slim male fingertips reaching toward glowing blue ink drop!
         lum_t = 0.299 * sub_rgb[..., 0] + 0.587 * sub_rgb[..., 1] + 0.114 * sub_rgb[..., 2]
-        char_buf[local_mask] = np.where(
-            (lum_t[local_mask] > 0.18)[:, None],
-            np.clip(sub_rgb[local_mask] * 1.05, 0.06, 0.48),
-            np.clip(sub_rgb[local_mask] * 0.95, 0.04, 0.34),
-        )
+        cur_m = local_mask.copy()
+        dist_t = np.zeros((bh, bw), dtype=np.float32)
+        for step_d in range(1, 7):
+            if not np.any(cur_m):
+                break
+            er = cur_m.copy()
+            er[1:, :] &= cur_m[:-1, :]; er[:-1, :] &= cur_m[1:, :]
+            er[:, 1:] &= cur_m[:, :-1]; er[:, :-1] &= cur_m[:, 1:]
+            dist_t[cur_m & (~er)] = float(step_d)
+            cur_m = er
+        dist_t[cur_m] = 7.0
+        tip_deep = np.array([0.115, 0.145, 0.245], dtype=np.float32)
+        tip_mid  = np.array([0.195, 0.245, 0.385], dtype=np.float32)
+        tip_rim  = np.array([0.460, 0.585, 0.845], dtype=np.float32)
+        char_buf[local_mask] = np.where((lum_t[local_mask] > 0.18)[:, None], tip_mid, tip_deep)
+        rim_t = local_mask & (dist_t >= 1.0) & (dist_t <= 5.0)
+        rk_t = np.clip((5.2 - dist_t) / 4.2, 0.0, 1.0) * 0.78
+        char_buf[rim_t] = char_buf[rim_t] * (1.0 - rk_t[rim_t, None]) + tip_rim[None, :] * rk_t[rim_t, None]
 
     # 3) 3D OBJECT-SPACE LOCKED SURFACE BRUSHSTROKES (Appendix 6.12: ONLY +-1px 3-state boil, ZERO swimming!)
     flat_b = brushes["flat"]
@@ -806,51 +984,62 @@ def _paint_cel_character_pass(canvas, base_rgb, char_mask, brushes, sky, shot, i
                 val_mod_tex=(flat_v[bi] if flat_v is not None else None), val_strength=0.04,
             )
 
-    # 4) On 05-03a (Anchor 3, Item 2b #4): UNMISTAKABLE light cotton shirt shoulder, folded collar & cloth folds!
+    # 4) On 05-03a (Anchor 3, Round S7): UNMISTAKABLE crisp summer cotton shirt, folded collar, shoulder seam & cloth folds!
     if is_f3a:
-        # Clean tailored white cotton shirt palette (warm sunlit ivory + crisp cool-blue cloth fold shadows!)
-        sh_lit  = np.array([0.935, 0.920, 0.885], dtype=np.float32)
-        sh_mid  = np.array([0.845, 0.850, 0.865], dtype=np.float32)
-        sh_fold = np.array([0.620, 0.655, 0.740], dtype=np.float32)
-        sh_deep = np.array([0.465, 0.505, 0.610], dtype=np.float32)
-        skin_c  = np.array([0.875, 0.795, 0.745], dtype=np.float32)
-        skin_sh = np.array([0.735, 0.650, 0.605], dtype=np.float32)
+        # Clean tailored white cotton shirt palette (warm sunlit ivory + crisp periwinkle-slate cloth fold shadows!)
+        sh_lit  = np.array([0.945, 0.930, 0.892], dtype=np.float32)
+        sh_mid  = np.array([0.855, 0.858, 0.870], dtype=np.float32)
+        sh_fold = np.array([0.650, 0.685, 0.768], dtype=np.float32)
+        sh_deep = np.array([0.460, 0.505, 0.618], dtype=np.float32)
+        skin_c  = np.array([0.895, 0.815, 0.760], dtype=np.float32)
+        skin_sh = np.array([0.750, 0.665, 0.618], dtype=np.float32)
 
-        # First smooth away any smooth 3D grey-rock shading inside shirt area with broad clean cotton planes
-        for fi, (fx0, fy0, fx1, fy1, sag_f, hw_f, col_f, alp_f) in enumerate([
-            # Broad sunlit upper shoulder & sleeve cotton cloth base
-            (0.02, 0.64, 0.56, 0.46,  14.0, 26.0, sh_lit,  0.84),
-            (0.14, 0.88, 0.64, 0.66,  12.0, 24.0, sh_mid,  0.80),
-            # Crisp shoulder seam stitching line (unmistakably reads as tailored shirt!)
-            (0.26, 0.34, 0.42, 0.88, -14.0,  3.2, sh_deep, 0.82),
-            (0.28, 0.34, 0.44, 0.88, -14.0,  4.8, sh_lit,  0.75),
-            # Tailored cloth drape folds flowing along sleeve & chest (clean 2-tier Cel folds, ZERO stone lumps!)
-            (0.05, 0.72, 0.38, 0.52,  10.0,  6.5, sh_fold, 0.84),
-            (0.10, 0.90, 0.48, 0.66,  12.0,  7.2, sh_fold, 0.86),
-            (0.38, 0.78, 0.68, 0.56,   9.0,  6.2, sh_fold, 0.82),
-            (0.42, 0.94, 0.72, 0.74,   8.0,  5.8, sh_fold, 0.78),
-            # Crisp bright highlights riding the crest of each fabric fold
-            (0.06, 0.65, 0.39, 0.45,  10.0,  8.5, sh_lit,  0.86),
-            (0.14, 0.83, 0.52, 0.59,  11.0,  8.0, sh_lit,  0.82),
-            # STANDING FOLDED SHIRT COLLAR + OPEN COLLAR LAPEL separating neck skin from white shirt!
-            (0.60, 0.16, 0.77, 0.74, -22.0, 12.5, sh_lit,  0.96),
-            (0.57, 0.24, 0.73, 0.82, -20.0,  7.5, sh_mid,  0.88),
-            (0.64, 0.18, 0.80, 0.76, -22.0,  4.4, sh_deep, 0.92),  # crisp under-collar cast shadow crease!
-            # Clean open collar V-edge & collarbone shadow on pale neck skin
-            (0.71, 0.26, 0.86, 0.58, -10.0,  7.5, skin_c,  0.80),
-            (0.74, 0.44, 0.89, 0.68,  -6.0,  4.5, skin_sh, 0.76),
+        # Crisp flat cotton planes + tailored seams/folds aligned strictly to char_mask (fx=0..0.72 shirt, 0.72..0.89 neck/jaw, 0.89..1.0 hair)
+        for fi, (fx0, fy0, fx1, fy1, sag_f, hw_f, col_f, alp_f, use_fl) in enumerate([
+            # Broad sunlit upper shoulder & sleeve cotton plane (kills stone/snowdrift shading!)
+            (0.02, 0.66, 0.54, 0.44,  12.0, 28.0, sh_lit,  0.86, True),
+            (0.10, 0.88, 0.64, 0.64,  10.0, 26.0, sh_mid,  0.80, True),
+            # Soft cotton drape shadow planes along lower sleeve & side chest
+            (0.22, 0.94, 0.66, 0.80,   8.0, 20.0, sh_fold, 0.76, True),
+            (0.04, 0.76, 0.36, 0.54,   9.0,  6.5, sh_fold, 0.82, False),
+            (0.08, 0.92, 0.46, 0.68,  10.0,  7.0, sh_fold, 0.84, False),
+            (0.36, 0.80, 0.64, 0.58,   8.0,  5.8, sh_fold, 0.80, False),
+            # Crisp sunlit cotton fold crests riding right beside shadow folds
+            (0.06, 0.68, 0.38, 0.46,   9.0,  9.5, sh_lit,  0.88, False),
+            (0.14, 0.84, 0.50, 0.60,  10.0,  8.5, sh_lit,  0.85, False),
+            # Tailored SHOULDER SEAM line (Moebius delicate stitch + subtle shadow — immediately reads as shirt!)
+            (0.29, 0.30, 0.45, 0.92, -12.0,  2.8, sh_deep, 0.86, False),
+            (0.31, 0.30, 0.47, 0.92, -12.0,  5.2, sh_lit,  0.82, False),
+            # FOLDED OPEN SHIRT COLLAR & V-LAPEL cleanly framing neck/collarbone transition (fx=0.60..0.75)
+            (0.58, 0.24, 0.74, 0.86, -18.0, 14.0, sh_lit,  0.96, True),   # crisp standing white collar flap
+            (0.55, 0.34, 0.70, 0.92, -16.0,  7.5, sh_mid,  0.88, False),  # inner collar turn
+            (0.62, 0.22, 0.77, 0.84, -18.0,  3.4, sh_deep, 0.94, False),  # sharp Moebius collar edge & shadow!
+            (0.64, 0.40, 0.79, 0.88, -12.0,  9.0, sh_fold, 0.74, False),  # cast shadow of collar onto collarbone
+            # Clean sunlit pale neck / collarbone / jaw highlight (strictly inside neck fx=0.73..0.89!)
+            (0.74, 0.24, 0.88, 0.58,  -8.0, 11.0, skin_c,  0.84, True),
+            (0.76, 0.48, 0.89, 0.72,  -6.0,  4.2, skin_sh, 0.78, False),  # delicate collarbone hollow line
         ]):
+            b_arr = flat_b if use_fl else sweep_b
+            v_arr = flat_v if use_fl else sweep_v
             draw_curved_stroke(
                 char_buf,
                 fx0 * bw + boil_dx, fy0 * bh + boil_dy,
                 fx1 * bw + boil_dx, fy1 * bh + boil_dy,
-                sag_f, hw_f, sweep_b[fi % len(sweep_b)], col_f, None, alp_f,
-                val_mod_tex=(sweep_v[fi % len(sweep_v)] if sweep_v is not None else None), val_strength=0.045,
+                sag_f, hw_f, b_arr[fi % len(b_arr)], col_f, None, alp_f,
+                val_mod_tex=(v_arr[fi % len(v_arr)] if v_arr is not None else None), val_strength=0.042,
             )
+        # Clean up small quantized cool-grey triangle at ear/cheek beside dark hair (strictly above shirt collar!)
+        yy_f3, xx_f3 = np.mgrid[0:bh, 0:bw].astype(np.float32)
+        fx_f3 = xx_f3 / max(float(bw), 1.0)
+        fy_f3 = yy_f3 / max(float(bh), 1.0)
+        lum_cb = 0.299 * char_buf[..., 0] + 0.587 * char_buf[..., 1] + 0.114 * char_buf[..., 2]
+        ear_fix = local_mask & (fx_f3 > 0.875) & (fy_f3 < 0.72) & (lum_cb > 0.34) & (char_buf[..., 2] >= char_buf[..., 0] - 0.03)
+        if np.any(ear_fix):
+            char_buf[ear_fix] = skin_sh * 0.55 + skin_c * 0.45
 
     patch_dst = canvas[by0:by1, bx0:bx1]
-    if shot == "F1" and not is_f3a:
-        # Soft 1px gouache edge feather on F1 wide panorama so trousers/shoe sit naturally in grass (no hard sticker cutout!)
+    if (shot == "F1" or sid_c == "05-04a") and not is_f3a:
+        # Soft 1px gouache edge feather on wide/overhead shots so Amy rests naturally in the meadow (no hard cutout!)
         inner_m = local_mask.copy()
         for dy_e, dx_e in ((-1, 0), (1, 0), (0, -1), (0, 1)):
             s_r0, s_r1 = max(0, -dy_e), bh - max(0, dy_e)
@@ -869,8 +1058,8 @@ def _paint_cel_character_pass(canvas, base_rgb, char_mask, brushes, sky, shot, i
     # 5) Gentle grass integration around Amy's resting silhouette:
     #    - On F1 wide panorama: NEVER erode & slice through his thin legs/torso or cover his head!
     #      Only tuck a few short sunlit grass tips right along his bottom ground-contact edge!
-    #    - On F4 overhead: gentle world-locked blades cradling outer edge around full silhouette.
-    if is_lying_ground and not is_f3a and cam_pos is not None and cam_R is not None and min(bw, bh) >= 24:
+    #    - On 05-04a overhead: Director prefers pure tonal/brush-thickness integration (ZERO pointed rim spikes!)
+    if is_lying_ground and not is_f3a and sid_c != "05-04a" and cam_pos is not None and cam_R is not None and min(bw, bh) >= 24:
         if shot == "F1":
             char_core = char_mask.copy()
             sub_c = char_mask[by0:by1, bx0:bx1]
@@ -958,6 +1147,183 @@ def _draw_hollow_sunlit_rim(canvas, cam_pos, cam_R, focal_mm, sensor_w_mm, sky, 
     c_lit  = pal.grass_color_for_sky(
         np.clip(pal.GRASS_BRIGHT * 1.05 + np.array([0.045, 0.032, -0.020], dtype=np.float32), 0.06, 0.93), sky
     ).astype(np.float32)
+
+    # Round S8c (Director feedback: "0180, 0224的草太刻意了，不提倡用尖尖的草，用颜色深浅和笔触粗细表示即可"!
+    #   05-04a overhead ONLY, down_amt > 0.65 -> 100% bit-exact zero change to locked 05-01c!):
+    #   Express BOTH sunken hollows purely through layered gouache VALUE DEPTH & BRUSH THICKNESS (broad cloud_b & flat_b
+    #   washes — ZERO pointed sweep_b spikes, ZERO contrived starburst tufts!):
+    #   - Deep sunken shaded olive washes defining West empty resting imprint & East hollow under Amy
+    #   - Subtle raised sunlit broad gouache planes along the sunlit lip & central divider crest
+    #   - Soft grounded ambient-occlusion body contact shadow beneath Amy!
+    if down_amt > 0.65:
+        flat_b_h = brushes["flat"]
+        flat_v_h = brushes.get("flat_val")
+        cloud_b_h = brushes.get("cloud", flat_b_h)
+        cloud_v_h = brushes.get("cloud_val", flat_v_h)
+
+        c_nest_deep = pal.grass_color_for_sky(pal.GRASS_DARK * 0.72 + pal.MOON_BLUE * 0.16, sky).astype(np.float32)
+        c_nest_mid  = pal.grass_color_for_sky(pal.GRASS_DARK * 0.88 + pal.GRASS_MID * 0.12, sky).astype(np.float32)
+        c_meadow_m  = pal.grass_color_for_sky(pal.GRASS_MID * 0.82 + pal.GRASS_BRIGHT * 0.18, sky).astype(np.float32)
+        c_rim_soft  = pal.grass_color_for_sky(pal.GRASS_MID * 0.56 + pal.GRASS_BRIGHT * 0.44, sky).astype(np.float32)
+        c_rim_lit   = pal.grass_color_for_sky(pal.GRASS_MID * 0.28 + pal.GRASS_BRIGHT * 0.72, sky).astype(np.float32)
+        rng_ov = np.random.default_rng(20260809)
+
+        # 1) Soft broad tonal concave depression washes for BOTH West (-0.90, 0.0) & East (0.0, 0.0) hollows!
+        #    Layered coarse-to-medium (wide soft cloud_b shadow wash -> medium directional flat_b pressed strokes)
+        #    Pure color depth & brush weight — ZERO pointed grass spikes!
+        for h_i, (hx_o, hy_o) in enumerate([(-0.90, 0.0), (0.0, 0.0)]):
+            # 1a) Broad soft recessed olive base plane shaping the resting body depression (head/shoulders/waist/legs)
+            n_broad = 26 if h_i == 0 else 24
+            for bk in range(n_broad):
+                u_y = float(rng_ov.uniform(-0.88, 0.88))
+                if u_y > 0.56:
+                    half_w = 0.21 + 0.10 * max(0.0, 1.0 - ((u_y - 0.70) / 0.26) ** 2)
+                elif u_y > 0.08:
+                    half_w = 0.36
+                else:
+                    half_w = 0.30 - 0.08 * max(0.0, (-0.08 - u_y) / 0.82)
+                u_x = float(rng_ov.uniform(-0.92, 0.92)) * half_w
+                px_o = hx_o + u_x
+                py_o = hy_o + u_y * 0.94
+                pz_o = float(tm.terrain_height(px_o, py_o)) + 0.01
+                # Gentle longitudinal & slightly outward impression direction (harmonious with surrounding meadow washes!)
+                ang_o = math.pi * 0.5 + u_x * 0.55 + float(rng_ov.uniform(-0.24, 0.24))
+                L_o = float(rng_ov.uniform(0.42, 0.72))
+                p_a = np.array([[px_o - 0.5 * L_o * math.cos(ang_o), py_o - 0.5 * L_o * math.sin(ang_o), pz_o],
+                                [px_o + 0.5 * L_o * math.cos(ang_o), py_o + 0.5 * L_o * math.sin(ang_o), pz_o + 0.02]], dtype=np.float64)
+                sx_o, sy_o, sz_o, f_px_o = project_points(p_a, cam_pos, cam_R, focal_mm, sensor_w_mm, W, H)
+                if sz_o[0] < 0.3 or sz_o[1] < 0.3:
+                    continue
+                L_px_o = math.hypot(sx_o[1] - sx_o[0], sy_o[1] - sy_o[0])
+                if L_px_o < 6.0:
+                    continue
+                hw_o = float(np.clip(0.115 * f_px_o / max(float(sz_o[0]), 0.5), 10.0, 30.0))
+                # Deeper cool-olive shadow along left (West-facing concave wall) & central spine; softer toward right rise
+                is_deep_w = (u_x < 0.02)
+                col_o = c_nest_deep if is_deep_w else c_nest_mid
+                bi_c = (bk + h_i * 13) % len(cloud_b_h)
+                draw_curved_stroke(
+                    canvas, float(sx_o[0]), float(sy_o[0]), float(sx_o[1]), float(sy_o[1]),
+                    0.06 * L_px_o * (1.0 if u_x >= 0 else -1.0), hw_o,
+                    cloud_b_h[bi_c], col_o, None,
+                    0.56 if is_deep_w else 0.46,
+                    val_mod_tex=(cloud_v_h[bi_c] if cloud_v_h is not None else None), val_strength=0.045,
+                    char_mask=char_mask, stroke_z=float(sz_o[0]), depth_buf=None, force_behind_char=(char_mask is not None),
+                )
+
+            # 1b) Medium-weight painterly flat_b strokes inside depression giving subtle pressed-bed texture (NO pointed tips!)
+            n_med = 30 if h_i == 0 else 24
+            for mk in range(n_med):
+                u_y = float(rng_ov.uniform(-0.84, 0.84))
+                half_w = 0.28 if u_y > 0.05 else 0.24
+                u_x = float(rng_ov.uniform(-1.0, 1.0)) * half_w
+                px_o = hx_o + u_x
+                py_o = hy_o + u_y * 0.90
+                pz_o = float(tm.terrain_height(px_o, py_o)) + 0.01
+                ang_o = math.atan2(u_y * 0.65, u_x * 1.1 + 0.15) + float(rng_ov.uniform(-0.28, 0.28))
+                L_o = float(rng_ov.uniform(0.28, 0.52))
+                p_a = np.array([[px_o - 0.5 * L_o * math.cos(ang_o), py_o - 0.5 * L_o * math.sin(ang_o), pz_o],
+                                [px_o + 0.5 * L_o * math.cos(ang_o), py_o + 0.5 * L_o * math.sin(ang_o), pz_o + 0.02]], dtype=np.float64)
+                sx_o, sy_o, sz_o, f_px_o = project_points(p_a, cam_pos, cam_R, focal_mm, sensor_w_mm, W, H)
+                if sz_o[0] < 0.3 or sz_o[1] < 0.3:
+                    continue
+                L_px_o = math.hypot(sx_o[1] - sx_o[0], sy_o[1] - sy_o[0])
+                if L_px_o < 5.0:
+                    continue
+                hw_m = float(np.clip(0.048 * f_px_o / max(float(sz_o[0]), 0.5), 4.5, 13.0))
+                col_m = c_nest_deep if (u_x < -0.05) else (c_nest_mid if (mk % 3 != 0) else c_meadow_m)
+                bi_f = (mk + h_i * 17) % len(flat_b_h)
+                draw_curved_stroke(
+                    canvas, float(sx_o[0]), float(sy_o[0]), float(sx_o[1]), float(sy_o[1]),
+                    0.07 * L_px_o, hw_m, flat_b_h[bi_f], col_m, None, 0.52,
+                    val_mod_tex=(flat_v_h[bi_f] if flat_v_h is not None else None), val_strength=0.048,
+                    char_mask=char_mask, stroke_z=float(sz_o[0]), depth_buf=None, force_behind_char=(char_mask is not None),
+                )
+
+        # 2) Broad, effortless sunlit gouache value planes along the raised hollow rim & central grass ridge divider
+        #    (Pure warm value lift & broad cloud_b/flat_b thickness — blends seamlessly into meadow, ZERO sharp blades!)
+        for h_i, (hx_o, hy_o) in enumerate([(-0.90, 0.0), (0.0, 0.0)]):
+            rx_h, ry_h = 0.42, 0.94
+            n_lip = 22
+            for k in range(n_lip):
+                ang = (2.0 * math.pi * k) / float(n_lip) + float(rng_ov.uniform(-0.10, 0.10))
+                ca, sa_a = math.cos(ang), math.sin(ang)
+                r_jit = float(rng_ov.uniform(0.95, 1.12))
+                px = hx_o + ca * rx_h * r_jit
+                py = hy_o + sa_a * ry_h * r_jit
+                pz = float(tm.terrain_height(px, py)) + 0.02
+                # Smooth tangential wash hugging the sunken contour
+                tx, ty = -sa_a, ca
+                L_lip = float(rng_ov.uniform(0.42, 0.68))
+                p_a = np.array([[px - 0.5 * L_lip * tx, py - 0.5 * L_lip * ty, pz],
+                                [px + 0.5 * L_lip * tx, py + 0.5 * L_lip * ty, pz + 0.02]], dtype=np.float64)
+                sx_l, sy_l, sz_l, f_px_l = project_points(p_a, cam_pos, cam_R, focal_mm, sensor_w_mm, W, H)
+                if sz_l[0] < 0.3 or sz_l[1] < 0.3:
+                    continue
+                L_px_l = math.hypot(sx_l[1] - sx_l[0], sy_l[1] - sy_l[0])
+                if L_px_l < 6.0:
+                    continue
+                hw_l = float(np.clip(0.088 * f_px_l / max(float(sz_l[0]), 0.5), 8.0, 24.0))
+                # Gentle sunlit catch ONLY on right/east raised edge; soft shadow-olive lip on left/west edge!
+                is_sun_lip = (ca > 0.18)
+                col_l = c_rim_lit if (is_sun_lip and k % 2 == 0) else (c_rim_soft if is_sun_lip else c_nest_mid)
+                bi_l = (k + h_i * 11) % len(cloud_b_h)
+                draw_curved_stroke(
+                    canvas, float(sx_l[0]), float(sy_l[0]), float(sx_l[1]), float(sy_l[1]),
+                    0.07 * L_px_l, hw_l, cloud_b_h[bi_l], col_l, None,
+                    0.46 if is_sun_lip else 0.38,
+                    val_mod_tex=(cloud_v_h[bi_l] if cloud_v_h is not None else None), val_strength=0.04,
+                    char_mask=char_mask, stroke_z=float(sz_l[0]), depth_buf=None, force_behind_char=(char_mask is not None),
+                )
+
+        # Soft sunlit central divider ridge wash between empty West hollow & Amy's East hollow
+        for k in range(14):
+            px = -0.45 + float(rng_ov.uniform(-0.10, 0.10))
+            py = float(rng_ov.uniform(-0.80, 0.80))
+            pz = float(tm.terrain_height(px, py)) + 0.03
+            L_d = float(rng_ov.uniform(0.38, 0.64))
+            p_a = np.array([[px - 0.04, py - 0.5 * L_d, pz], [px + 0.06, py + 0.5 * L_d, pz + 0.03]], dtype=np.float64)
+            sx_d, sy_d, sz_d, f_px_d = project_points(p_a, cam_pos, cam_R, focal_mm, sensor_w_mm, W, H)
+            if sz_d[0] < 0.3 or sz_d[1] < 0.3:
+                continue
+            L_px_d = math.hypot(sx_d[1] - sx_d[0], sy_d[1] - sy_d[0])
+            hw_d = float(np.clip(0.082 * f_px_d / max(float(sz_d[0]), 0.5), 7.5, 22.0))
+            bi_d = (k + 3) % len(cloud_b_h)
+            draw_curved_stroke(
+                canvas, float(sx_d[0]), float(sy_d[0]), float(sx_d[1]), float(sy_d[1]),
+                0.05 * L_px_d, hw_d, cloud_b_h[bi_d],
+                c_rim_soft if (k % 2 == 0) else c_rim_lit, None, 0.48,
+                val_mod_tex=(cloud_v_h[bi_d] if cloud_v_h is not None else None), val_strength=0.04,
+                char_mask=char_mask, stroke_z=float(sz_d[0]), depth_buf=None, force_behind_char=(char_mask is not None),
+            )
+
+        # 3) Grounded ambient-occlusion body contact shadow hugging Amy's lying silhouette (shifted slightly down-right)
+        #    Strictly behind char_mask -> immediately anchors Amy FLAT inside the tall grass (NEVER standing!)
+        if char_mask is not None and np.any(char_mask):
+            ys_c, xs_c = np.where(char_mask)
+            sh_ox, sh_oy = 7, 5
+            x_min = max(0, int(xs_c.min()) - 20)
+            x_max = min(W, int(xs_c.max()) + 28)
+            y_min = max(0, int(ys_c.min()) - 20)
+            y_max = min(H, int(ys_c.max()) + 28)
+            sub_m = np.zeros((y_max - y_min, x_max - x_min), dtype=np.float32)
+            src_y0 = max(0, y_min - sh_oy); src_y1 = min(H, y_max - sh_oy)
+            src_x0 = max(0, x_min - sh_ox); src_x1 = min(W, x_max - sh_ox)
+            dst_y0 = src_y0 + sh_oy - y_min; dst_y1 = src_y1 + sh_oy - y_min
+            dst_x0 = src_x0 + sh_ox - x_min; dst_x1 = src_x1 + sh_ox - x_min
+            sub_m[dst_y0:dst_y1, dst_x0:dst_x1] = char_mask[src_y0:src_y1, src_x0:src_x1].astype(np.float32)
+            sub_m = np.maximum(sub_m, char_mask[y_min:y_max, x_min:x_max].astype(np.float32) * 0.90)
+            for _ in range(4):
+                p_m = np.pad(sub_m, 2, mode='edge')
+                sub_m = (
+                    p_m[0:-4, 2:-2] + p_m[1:-3, 2:-2] + p_m[2:-2, 2:-2] + p_m[3:-1, 2:-2] + p_m[4:, 2:-2]
+                    + p_m[2:-2, 0:-4] + p_m[2:-2, 1:-3] + p_m[2:-2, 3:-1] + p_m[2:-2, 4:]
+                ) / 9.0
+            ao_a = np.clip(sub_m * 0.66, 0.0, 0.64) * (~char_mask[y_min:y_max, x_min:x_max]).astype(np.float32)
+            ao_col = pal.grass_color_for_sky(pal.GRASS_DARK * 0.58 + pal.MOON_BLUE * 0.24, sky).astype(np.float32)
+            patch_ao = canvas[y_min:y_max, x_min:x_max]
+            patch_ao[:] = patch_ao * (1.0 - ao_a[..., None]) + ao_col[None, None, :] * ao_a[..., None]
+        return
 
     p0_l, p1_l, w_l, kind_l, bid_l = [], [], [], [], []
 
@@ -1891,6 +2257,17 @@ def render_painterly_frame(cache_npz_path, anchors, brushes, params=None,
         b_state_y = int(info.get("content_f12", frame_idx)) % 3
         return _finish_and_save_canvas(canvas, H, W, b_state_y, params, False, int(info.get("content_f12", frame_idx)), out_png)
 
+    if override_info is None and info.get("shot_id") == "05-03a":
+        import scene_05_03a_meadow as s3a
+        f24_curr_3a = int(info.get("frame_idx_24", frame_idx * 2))
+        canvas = s3a.render_05_03a_canvas(
+            W, H, base_rgb, obj_id, depth, sky, brushes, f24_curr_3a,
+            draw_curved_stroke, draw_stamp,
+        )
+        # Unified serene 8fps (on 3s) cadence for breathing grass, gently drifting clouds, petal & paper grain!
+        step_8fps_3a = max(0, (f24_curr_3a - 132) // 3)
+        return _finish_and_save_canvas(canvas, H, W, step_8fps_3a % 3, params, False, step_8fps_3a, out_png)
+
     # ------------------------------------------------------------------
     # LAYER 0: CANVAS BASE & CHARACTER BLOCKOUT MASK (obj_id == 9, Item 6)
     # ------------------------------------------------------------------
@@ -2032,6 +2409,23 @@ def render_painterly_frame(cache_npz_path, anchors, brushes, params=None,
     if override_info is None and info.get("shot_id") in ("05-01a", "05-01b"):
         is_stray_open = clip_up | (typ <= 5)
         vis = vis & (~is_stray_open)
+
+    # Round S7: On 05-03a suppress evenly-spaced vertical jail-bar foreground grass (replaced by graceful L/R framing tufts);
+    #           on 05-03b suppress vertical rods & 60-deg crossed ladder grass (anti_09)!
+    if override_info is None and info.get("shot_id") == "05-03a":
+        is_jail_bar = clip_up | ((typ == 0) & (lod == 0) & (zm < 3.6))
+        vis = vis & (~is_jail_bar)
+    elif override_info is None and info.get("shot_id") == "05-03b":
+        is_ladder_fg = clip_up | ((typ == 0) & (lod == 0) & (zm < 4.5))
+        vis = vis & (~is_ladder_fg)
+    elif override_info is None and info.get("shot_id") == "05-04a":
+        # Round S8d (Director: zero pointy/scattered flecks on 05-04a — pure tonal depth & broad/medium brushwork!)
+        is_messy_dash = (typ == 1) | ((typ == 0) & (lod == 0))
+        vis = vis & (~is_messy_dash)
+    elif override_info is None and info.get("shot_id") == "05-04b":
+        # Round S8: Subjective upward POV matching 05-05a -> clean upward framing grass drawn behind backlit hand!
+        is_old_ring_4b = ((typ == 0) & (anchors["aux"] > 2.25) & (anchors["aux"] < 2.75)) | clip_up
+        vis = vis & (~is_old_ring_4b)
 
     # Breathing state strictly locked to 12fps twos content cycle!
     b_state = (int(info.get("content_f12", frame_idx)) // 2) % 3
@@ -2607,6 +3001,9 @@ def render_painterly_frame(cache_npz_path, anchors, brushes, params=None,
                 sh_v *= 0.54
                 if t == 0 and l_id == 0 and z_d > 5.0 and sh_v > 0.16:
                     continue
+            elif override_info is None and sid_curr in ("05-03a", "05-03b"):
+                # Round S7: Soft luminous sunlit meadow on 05-03a/05-03b (eliminates clunky dark green shadow strips!)
+                sh_v *= 0.22
             wt = float(bright_wave[idx]) * params["wave_bright_strength"]  # signed in [-1, +1]!
 
             if t in (0, 1):
@@ -2698,8 +3095,15 @@ def render_painterly_frame(cache_npz_path, anchors, brushes, params=None,
 
             # Pick brush family, val_mod pigment ridges & bend curvature
             b_idx = int(anchors["brush_id"][idx]) % len(sweep_brushes)
+            is_4a_ov = (override_info is None and sid_curr == "05-04a")
             use_flat = is_large_tier or (t == 5) or (t == 0 and l_id == 2) or (down_amt > 0.45 and t == 0 and l_id == 1)
-            if use_flat:
+            if is_4a_ov and t == 0:
+                # Round S8c (Director: zero pointy grass on 05-04a — pure tone depth & brush thickness!)
+                use_cld_4a = (l_id >= 3) or ((anc_id % 3) == 0)
+                b_tex = cloud_brushes[b_idx % len(cloud_brushes)] if use_cld_4a else flat_brushes[b_idx]
+                v_tex = (cloud_vals[b_idx % len(cloud_vals)] if cloud_vals is not None else None) if use_cld_4a else (flat_vals[b_idx] if flat_vals is not None else None)
+                v_str = 0.052 if is_large_tier else 0.044
+            elif use_flat:
                 b_tex = flat_brushes[b_idx]
                 v_tex = flat_vals[b_idx] if flat_vals is not None else None
                 v_str = 0.068 if is_large_tier else 0.048
@@ -2708,9 +3112,67 @@ def render_painterly_frame(cache_npz_path, anchors, brushes, params=None,
                 v_tex = sweep_vals[b_idx] if sweep_vals is not None else None
                 v_str = 0.045
 
+            # Round S8 (Kills anti_10 square blocks on 05-04a overhead ground!):
+            #   Force EVERY 05-04a ground stroke into a graceful elongated meadow stroke (L >= 3.2 * width!)
+            #   aligned smoothly along the concentric aftermath ripple flow around the twin hollows!
+            if is_4a_ov and t == 0:
+                cx_4a, cy_4a = 0.5 * (x0 + x1), 0.5 * (y0 + y1)
+                hw = min(hw, (0.048 if is_large_tier else 0.022) * H)
+                L_cur4 = math.hypot(x1 - x0, y1 - y0)
+                min_L4 = (2.0 * hw) * (3.2 if is_large_tier else 3.6)
+                L_4a = max(L_cur4, min_L4)
+                # Gentle organic concentric-ripple + soft breeze flow around screen center (twin hollows)
+                rx_4, ry_4 = cx_4a - 0.50 * W, cy_4a - 0.50 * H
+                r_4 = math.hypot(rx_4, ry_4)
+                if r_4 > 35.0:
+                    # Blend gentle concentric ripple tangent with soft east-northeast aftermath breeze
+                    ang_tan = math.atan2(ry_4, rx_4) + 0.5 * math.pi
+                    ux_c = 0.55 * math.cos(ang_tan) + 0.45 * 0.94
+                    uy_c = 0.55 * math.sin(ang_tan) + 0.45 * (-0.34)
+                    ang_4a = math.atan2(uy_c, ux_c) + (h_hash - 0.5) * 0.28
+                else:
+                    ang_4a = -0.25 + (h_hash - 0.5) * 0.35
+                ux_4a, uy_4a = math.cos(ang_4a), math.sin(ang_4a)
+                x0 = cx_4a - 0.5 * L_4a * ux_4a
+                y0 = cy_4a - 0.5 * L_4a * uy_4a
+                x1 = cx_4a + 0.5 * L_4a * ux_4a
+                y1 = cy_4a + 0.5 * L_4a * uy_4a
+
+            # Round S7 (Kills anti_09 60-deg crossed ladder grass!): Unify ALL 05-03b meadow ground strokes
+            # along ONE harmonious laid-down sunlit summer breeze flowing smoothly left->upper-right (matching hat ribbon!)
+            if override_info is None and sid_curr == "05-03b" and t in (0, 1):
+                cx_3b, cy_3b = 0.5 * (x0 + x1), 0.5 * (y0 + y1)
+                L_3b = max(math.hypot(x1 - x0, y1 - y0), hw * 3.2)
+                ang_3b = -0.26 + (h_hash - 0.5) * 0.24
+                ux_3b, uy_3b = math.cos(ang_3b), math.sin(ang_3b)
+                x0 = cx_3b - 0.5 * L_3b * ux_3b
+                y0 = cy_3b - 0.5 * L_3b * uy_3b
+                x1 = cx_3b + 0.5 * L_3b * ux_3b
+                y1 = cy_3b + 0.5 * L_3b * uy_3b
+                # Keep ground strokes soft & sunlit (never harsh dark cross-stripes!)
+                if tier == 0:
+                    col0 = (g_tiers[0] * 0.42 + g_tiers[1] * 0.58).astype(np.float32)
+                    if col1 is not None:
+                        col1 = (g_tiers[1] * 0.72 + g_tiers[2] * 0.28).astype(np.float32)
+
+            elif override_info is None and sid_curr == "05-03a" and t == 0 and l_id == 1:
+                # Round S7b: Soften repetitive vertical U-arcs on sunlit background hillside into gentle swaying gouache slope
+                cx_3a, cy_3a = 0.5 * (x0 + x1), 0.5 * (y0 + y1)
+                L_3a = max(math.hypot(x1 - x0, y1 - y0), hw * 2.8)
+                ang_3a = -0.35 + (h_hash - 0.5) * 0.42
+                ux_3a, uy_3a = math.cos(ang_3a), math.sin(ang_3a)
+                x0 = cx_3a - 0.5 * L_3a * ux_3a
+                y0 = cy_3a - 0.5 * L_3a * uy_3a
+                x1 = cx_3a + 0.5 * L_3a * ux_3a
+                y1 = cy_3a + 0.5 * L_3a * uy_3a
+
             L_nat = math.hypot(x1 - x0, y1 - y0)
-            if is_large_tier:
+            if is_4a_ov and t == 0:
+                sag = (0.09 if not is_large_tier else 0.06) * L_nat * (1.0 if h_hash >= 0.5 else -1.0)
+            elif is_large_tier:
                 sag = float(anchors["bend"][idx]) * 0.36 * L_nat
+            elif override_info is None and sid_curr in ("05-03a", "05-03b") and t in (0, 1):
+                sag = -0.08 * L_nat
             elif t == 5 or (down_amt > 0.45 and t == 0):
                 sag = float(anchors["rand_angle"][idx]) * 0.042 * L_nat
             elif t == 1:
@@ -2729,8 +3191,8 @@ def render_painterly_frame(cache_npz_path, anchors, brushes, params=None,
 
             m_low = 0.014 if wind_state == "aftermath" else params["motion_thresh_low"]
             m_high = max(params["motion_thresh_high"], m_low + 0.032)
-            # Round S5 (Section 3.3 Horizon Lock): Keep 05-01a and 05-01b distant hill ridge (>24m) at 0% trail!
-            allow_b_motion = not (sid_curr == "05-01a" or (sid_curr == "05-01b" and z_d > 24.0))
+            # Round S5/S8: Keep 05-01a, 05-01b distant hill ridge (>24m), AND 05-04a slow vertical ascent at 0% trail!
+            allow_b_motion = not (sid_curr in ("05-01a", "05-04a") or (sid_curr == "05-01b" and z_d > 24.0))
             use_motion = allow_b_motion and ((params["enable_motion_stretch"] and spd_g_w > m_low) or (eff_abstraction > 0.10))
 
             if use_motion:
@@ -2806,6 +3268,15 @@ def render_painterly_frame(cache_npz_path, anchors, brushes, params=None,
         _draw_hollow_sunlit_rim(
             canvas, cam_pos, cam_R, focal_mm, sensor_w_mm, sky, brushes,
             W, H, eff_frame, wind_state, char_mask=(char_mask if has_char else None), down_amt=down_amt,
+        )
+
+    # Round S8: On 05-04b (subjective lying-down upward POV matching 05-05a!), draw lush backlit meadow framing grass
+    # strictly BEHIND Amy's raised hand so his hand & white shirt cuff rise cleanly in front of both grass and sky!
+    if override_info is None and sid_curr == "05-04b":
+        draw_upward_framing_grass(
+            canvas, W, H, sky, brushes, int(info.get("content_f12", frame_idx)), "F5",
+            roll_deg=0.0, cam_field=m_prof, abstraction=0.0,
+            b_state=b_state, b_pos_px=b_pos_px, sample_bilinear_fn=_sample_bilinear,
         )
 
     # ==================================================================
@@ -2887,6 +3358,61 @@ def render_painterly_frame(cache_npz_path, anchors, brushes, params=None,
             W, H, eff_frame, sid_curr, m_prof, params, obj_id=obj_id, depth=depth, f24_idx=f24_curr,
         )
 
+    if override_info is None and sid_curr == "05-03a":
+        # Round S7: Serene asymmetric left/right sunlit meadow framing tufts (kills vertical jail-bar grass!)
+        # Leaves wide, calm open space (x = 18%..80%) around Amy's cotton collar & hovering white petal!
+        g_dk_3a  = pal.grass_color_for_sky(pal.GRASS_DARK * 0.88 + pal.MOON_BLUE * 0.12, sky)
+        g_mid_3a = pal.grass_color_for_sky(pal.GRASS_MID, sky)
+        g_lit_3a = pal.grass_color_for_sky(pal.GRASS_BRIGHT, sky)
+        rng_3a = np.random.default_rng(30307)
+        sw_3a = brushes["sweep"]
+        swv_3a = brushes.get("sweep_val")
+        # Left tuft (x = 0..17%, lush supple curves!) + Right lush sunlit cluster (x = 81..100%)
+        tuft_3a = [
+            # Left graceful sunlit curved tuft (10 blades, pronounced supple C-curve!)
+            (-0.01, 1.05, 0.10, 0.42,  68.0, 11.2, 0),
+            ( 0.02, 1.06, 0.14, 0.50,  62.0,  9.5, 1),
+            ( 0.05, 1.05, 0.17, 0.58,  54.0,  7.8, 2),
+            (-0.02, 0.96, 0.07, 0.34,  58.0, 10.6, 0),
+            ( 0.03, 1.04, 0.12, 0.38,  66.0,  7.4, 2),
+            ( 0.07, 1.06, 0.18, 0.66,  48.0,  8.0, 1),
+            (-0.01, 0.88, 0.09, 0.28,  56.0,  8.6, 1),
+            ( 0.01, 1.06, 0.06, 0.54,  48.0,  9.6, 0),
+            ( 0.09, 1.06, 0.19, 0.74,  42.0,  6.8, 2),
+            ( 0.04, 1.06, 0.13, 0.60,  52.0,  8.4, 2),
+            # Right lush curved sunlit meadow tuft framing Amy's dark hair & sky (16 blades, strictly x >= 81%!)
+            (0.86, 1.06, 0.80, 0.60, -56.0, 10.4, 0),
+            (0.89, 1.06, 0.82, 0.44, -74.0, 11.8, 0),
+            (0.92, 1.05, 0.84, 0.30, -82.0, 10.6, 1),
+            (0.95, 1.06, 0.87, 0.20, -86.0, 12.0, 0),
+            (0.98, 1.05, 0.90, 0.14, -84.0, 10.8, 1),
+            (1.01, 1.04, 0.94, 0.10, -76.0, 12.6, 0),
+            (0.88, 1.05, 0.85, 0.48, -62.0,  8.2, 2),
+            (0.91, 1.06, 0.89, 0.36, -68.0,  9.0, 1),
+            (0.94, 1.05, 0.93, 0.26, -72.0,  7.8, 2),
+            (0.97, 1.05, 0.97, 0.18, -66.0,  9.4, 1),
+            (1.00, 1.04, 1.01, 0.28, -58.0,  8.4, 2),
+            (0.84, 1.06, 0.79, 0.72, -44.0,  7.6, 2),
+            (0.93, 1.06, 0.84, 0.50, -64.0,  8.8, 2),
+            (0.96, 1.05, 0.88, 0.36, -70.0,  7.6, 2),
+            (1.02, 0.96, 0.93, 0.22, -70.0,  9.2, 1),
+            (0.99, 1.06, 0.91, 0.44, -66.0,  8.0, 2),
+        ]
+        g_pal_3a = [(g_dk_3a, g_mid_3a), (g_mid_3a, g_lit_3a), (g_lit_3a, np.clip(g_lit_3a * 1.08, 0.05, 0.94))]
+        for gi, (gx0f, gy0f, gx1f, gy1f, gsag, ghw, gtier) in enumerate(tuft_3a):
+            c0_3, c1_3 = g_pal_3a[gtier]
+            # Subtle 3-state paper boil only (scene is completely still!)
+            b_jx = float(rng_3a.uniform(-0.8, 0.8)) * (b_state - 1) * 0.45
+            b_jy = float(rng_3a.uniform(-0.8, 0.8)) * (b_state - 1) * 0.45
+            bi_3 = gi % len(sw_3a)
+            draw_curved_stroke(
+                canvas,
+                gx0f * W + b_jx, gy0f * H + b_jy,
+                gx1f * W + b_jx, gy1f * H + b_jy,
+                gsag, ghw, sw_3a[bi_3], c0_3.astype(np.float32), c1_3.astype(np.float32),
+                0.94, val_mod_tex=(swv_3a[bi_3] if swv_3a is not None else None), val_strength=0.055,
+            )
+
     if override_info is None and shot == "F3" and info.get("special_mode") == "f3b_hat_hold":
         draw_f3b_hat_and_skirt(
             canvas, W, H, cam_pos, cam_R, focal_mm, sensor_w_mm,
@@ -2897,6 +3423,8 @@ def render_painterly_frame(cache_npz_path, anchors, brushes, params=None,
     is_macro_frame = info.get("special_mode") in ("f5_petal_macro", "f6_ink_macro")
     all_floaters = []
     if params["enable_floaters"] and override_info is None:
+        if floaters_24 is None and info_24 is not None:
+            floaters_24 = get_floaters_for_info_24(info_24)
         all_floaters = (floaters_24 if floaters_24 is not None else get_floaters_for_frame(frame_idx)) or []
 
     def _draw_floater_list(fl_list):

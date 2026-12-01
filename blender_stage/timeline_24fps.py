@@ -69,20 +69,28 @@ def get_shot_record_24(f24: int):
 
 
 def is_unique_render_frame_24(f24: int, cut_overrides=None) -> bool:
-    """Moving-camera shots render EVERY 24fps frame (on 1s); static shots render ONLY even frames (held 2f)!"""
+    """Moving-camera shots render EVERY 24fps frame (on 1s); static shots render ONLY even frames (held 2f)!
+    Exception: 05-03a runs at unified dreamy 8fps (on 3s: breathing grass, slowly drifting clouds & floating petal)!
+    """
     rec = get_shot_record_24(f24)
     cam_on_ones = rec[4]
     if cam_on_ones:
         return True
-    return ((f24 - rec[2]) % 2) == 0
+    df = f24 - rec[2]
+    if rec[0] == "05-03a":
+        return (df % 3) == 0
+    return (df % 2) == 0
 
 
 def canonical_render_frame_24(f24: int, cut_overrides=None) -> int:
-    """Return the rendered frame index that owns display frame f24 (self if on-1s or even on-2s, else f24-1)."""
+    """Return the rendered frame index that owns display frame f24."""
     rec = get_shot_record_24(f24)
     if rec[4]:
         return f24
-    return rec[2] + ((f24 - rec[2]) // 2) * 2
+    df = f24 - rec[2]
+    if rec[0] == "05-03a":
+        return rec[2] + (df // 3) * 3
+    return rec[2] + (df // 2) * 2
 
 
 def get_shot_info_24(f24: int, cut_overrides=None) -> dict:
@@ -146,20 +154,14 @@ def get_shot_info_24(f24: int, cut_overrides=None) -> dict:
         abstraction = 0.0
 
     elif shot_id == "05-04a":
-        # Shape Match #1 (West hollow == straw hat!) -> slow gentle ascent to 8m -> static dissolve #2!
+        # Round S8: Constant-speed vertical ascent, ZERO yaw rotation, pure hard cut at Beat 25 (ZERO pre-cut dissolve!)
         wind_state = "aftermath"
         abstraction = 0.0
-        # Last 6 frames before Beat 25 cut (f24 = 270..275): Abstraction Dissolve #2 (static camera at 8m!)
-        rem = fe - f24
-        if rem <= 6:
-            step = (6 - rem) // 2  # 0, 1, 2
-            abstraction = [0.38, 0.72, 0.96][min(step, 2)]
-            dissolve_east = True
 
     elif shot_id == "05-04b":
-        # Storyboard 018 static subjective upward POV: pale slim male hand + light cuff approaches stationary lens!
+        # Round S8: Storyboard 018 static subjective upward POV matching 05-05a (pure hard cut, hand enters from bottom!)
         wind_state = "aftermath"
-        abstraction = 0.32 if (eff_cam_f24 - fs) < 2 else 0.0
+        abstraction = 0.0
 
     elif shot_id == "05-05a":
         wind_state = "stopped"
@@ -319,25 +321,15 @@ def get_camera_pose_24(f24: int, cut_overrides=None) -> dict:
         focal = 32.0
 
     elif sid == "05-04a":
-        # Shape Match #1 (Candidate A): Frame 0 places empty West hollow (-0.90, 0) at EXACT straw hat screen pos (633, 284)!
-        # Candidate B: starts centered at (-0.45, 0) without shape-matching straw hat!
-        g_hol = float(tm.terrain_height(-0.90, 0.0))
+        # Round S8: Brief Section 6 — "镜头缓慢、匀速地往上升，不旋转，切走时仍在升"
+        # Pure constant-speed vertical pullback centered over twin hollows (West empty hollow + East Amy hollow), ZERO yaw rotation!
         g0 = float(tm.terrain_height(-0.45, 0.0))
-        # Ascend smoothly over Beats 0-7 (f24 = 178..256 -> local_f 0..78), hold 8.0m still on Beats 7-9 (local_f 78..97)
-        t_rise = float(np.clip(lf / 78.0, 0.0, 1.0))
-        te = float(tm.ease_in_out(t_rise))
-        if ov.get("cut6_f3b_f4a", "A") == "A":
-            x0, y0 = -0.86, -0.14
-            z0 = g_hol + 3.10
-        else:
-            x0, y0 = -0.45, 0.0
-            z0 = g0 + 3.10
-        x = x0 + (-0.45 - x0) * te
-        y = y0 + (0.0 - y0) * te
-        z = z0 + ((g0 + 8.0) - z0) * te
+        u_lin = float(lf) / float(max(slen - 1, 1))  # strictly linear 0.0 -> 1.0 straight through Beat 25 hard cut!
+        x = -0.52 + 0.07 * u_lin
+        y = 0.0
+        z = (g0 + 3.25) + (4.45 * u_lin)  # smooth constant ascent 3.25m -> 7.70m (~0.046 m/f, never stops!)
         pos = np.array([x, y, z], dtype=np.float64)
-        yaw = 90.0 - 20.0 * te  # slow 20 deg turn over 78f -> max 0.38 deg/f <= 5 deg!
-        R = tm.yaw_pitch_roll_matrix(yaw, -89.5, 0.0)
+        R = tm.yaw_pitch_roll_matrix(90.0, -89.5, 0.0)
         focal = 28.0
 
     elif sid == "05-04b":
